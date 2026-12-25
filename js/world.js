@@ -30,6 +30,15 @@ const WORLD = (() => {
 
   let camX = 0, camY = 0;
   let moveCooldown = 0;
+  let tapPath = [];
+  const DIRECTIONS = [[0,-1], [0,1], [-1,0], [1,0]];
+  function face(dx, dy) {
+    if (dx || dy) player.facing = dx ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+  }
+
+  function npcAvailable(npc, act) {
+    return act >= (npc.actMin ?? 0) && act <= (npc.actMax ?? Infinity);
+  }
   let collectedChests = {};  // chestId -> bool
   let worldTime = 0;         // ms elapsed, for animations
 
@@ -43,6 +52,7 @@ const WORLD = (() => {
   let hoverTx = -1, hoverTy = -1;
   let hoverTimer = 0;
   let hoverInfo = null;
+  let inspectPoint = null;
   const HOVER_DELAY = 1000; // 1 second
 
   function init() {
@@ -52,6 +62,9 @@ const WORLD = (() => {
     player.py = player.ty * TILE;
     player.moving = false;
     collectedChests = {};
+    moveCooldown = 0;
+    tapPath = [];
+    hoverInfo = inspectPoint = null;
     updateCamera();
     console.log('[WORLD] World initialized. Player at:', player.tx, player.ty, 'Camera:', camX, camY);
   }
@@ -77,11 +90,72 @@ const WORLD = (() => {
     return DATA.TILE_WALKABLE[t] === true;
   }
 
+  function tileAtPoint(point) {
+    return {
+      tx: Math.floor((point.x + Math.floor(camX)) / TILE),
+      ty: Math.floor((point.y + Math.floor(camY)) / TILE),
+    };
+  }
+
+  function onTap(click, game) {
+    // Match the panels drawn by UI.drawWorldHUD.
+    const { x, y } = click;
+    const partyPanel = x >= VIEW_W - 194 && y >= 4 && y < game.party.length * 28 + 26;
+    const bottomBar = y >= VIEW_H - 38 && y < VIEW_H - 8 &&
+      ((x >= 8 && x < 268) || (x >= 278 && x < 648));
+    const actPanel = game.actProgress > 0 && x >= 8 && x < 168 &&
+      y >= VIEW_H - 68 && y < VIEW_H - 46;
+    if (partyPanel || bottomBar || actPanel) return;
+
+    tapPath = [];
+    inspectPoint = null;
+    hoverInfo = null;
+    const { tx, ty } = tileAtPoint(click);
+    const dx = tx - player.tx, dy = ty - player.ty;
+    if (Math.abs(dx) + Math.abs(dy) <= 1) {
+      const npc = DATA.NPCS.find(n => n.tx === tx && n.ty === ty && npcAvailable(n, game.actProgress));
+      if (npc) {
+        face(dx, dy);
+        checkNPCInteraction(game, npc);
+        return;
+      }
+    }
+    if (!isWalkable(tx, ty) || (!dx && !dy)) return;
+
+    const start = { tx: player.tx, ty: player.ty, from: null };
+    const queue = [start];
+    const seen = new Set([start.ty * MAP_W + start.tx]);
+    for (let i = 0; i < queue.length; i++) {
+      const step = queue[i];
+      if (step.tx === tx && step.ty === ty) {
+        for (let next = step; next.from; next = next.from) tapPath.push(next);
+        return;
+      }
+      for (const [dx, dy] of DIRECTIONS) {
+        const nx = step.tx + dx, ny = step.ty + dy;
+        const key = ny * MAP_W + nx;
+        if (queue.length >= 400 || seen.has(key) || !isWalkable(nx, ny)) continue;
+        seen.add(key);
+        queue.push({ tx: nx, ty: ny, from: step });
+      }
+    }
+  }
+
   function update(dt, game) {
     worldTime += dt;
 
     if (UI.isDialogueActive() || UI.isMenuOpen()) return;
     if (UI.isFading()) return;
+
+    if (INPUT.hasKeyInput()) {
+      tapPath = [];
+      if (inspectPoint) hoverInfo = inspectPoint = null;
+    }
+    const click = INPUT.consumeClick();
+    if (click) {
+      onTap(click, game);
+      if (UI.isDialogueActive() || UI.isShopOpen()) return;
+    }
 
     // Update tile hover info
     updateTileHoverInfo(dt, game);
@@ -116,10 +190,17 @@ const WORLD = (() => {
       }
     } else if (moveCooldown <= 0) {
       let dx = 0, dy = 0;
-      if      (INPUT.isDown('ArrowUp')    || INPUT.isDown('w') || INPUT.isDown('W')) { dy=-1; player.facing='up';    }
-      else if (INPUT.isDown('ArrowDown')  || INPUT.isDown('s') || INPUT.isDown('S')) { dy= 1; player.facing='down';  }
-      else if (INPUT.isDown('ArrowLeft')  || INPUT.isDown('a') || INPUT.isDown('A')) { dx=-1; player.facing='left';  }
-      else if (INPUT.isDown('ArrowRight') || INPUT.isDown('d') || INPUT.isDown('D')) { dx= 1; player.facing='right'; }
+      if      ((INPUT.isDown('ArrowUp') || INPUT.wasPressed('ArrowUp'))    || INPUT.isDown('w') || INPUT.isDown('W')) { dy=-1; player.facing='up';    }
+      else if ((INPUT.isDown('ArrowDown') || INPUT.wasPressed('ArrowDown'))  || INPUT.isDown('s') || INPUT.isDown('S')) { dy= 1; player.facing='down';  }
+      else if ((INPUT.isDown('ArrowLeft') || INPUT.wasPressed('ArrowLeft'))  || INPUT.isDown('a') || INPUT.isDown('A')) { dx=-1; player.facing='left';  }
+      else if ((INPUT.isDown('ArrowRight') || INPUT.wasPressed('ArrowRight')) || INPUT.isDown('d') || INPUT.isDown('D')) { dx= 1; player.facing='right'; }
+
+      if (!dx && !dy && tapPath.length) {
+        const next = tapPath.pop();
+        dx = next.tx - player.tx;
+        dy = next.ty - player.ty;
+        face(dx, dy);
+      }
 
       if (dx !== 0 || dy !== 0) {
         const nx = player.tx + dx, ny = player.ty + dy;
@@ -170,11 +251,10 @@ const WORLD = (() => {
     }
   }
 
-  function checkNPCInteraction(game) {
+  function checkNPCInteraction(game, selected) {
     const act = game ? (game.actProgress || 0) : 0;
-    for (const npc of DATA.NPCS) {
-      if (npc.actMin !== undefined && act < npc.actMin) continue;
-      if (npc.actMax !== undefined && act > npc.actMax) continue;
+    for (const npc of selected ? [selected] : DATA.NPCS) {
+      if (!npcAvailable(npc, act)) continue;
       const dist = Math.abs(npc.tx - player.tx) + Math.abs(npc.ty - player.ty);
       if (dist <= 1) {
         // Shopkeeper: open the merchant instead of dialogue (Phase 3a).
@@ -182,8 +262,9 @@ const WORLD = (() => {
           game.openShop(npc.shop.name || npc.name, npc.shop.stock || []);
           return;
         }
-        const lines = (npc.lines || [npc.text]).map(t => ({
-          name: npc.name, color: npc.color, portrait: npc.portrait || 'none', text: t
+        const reaction = DATA.STORY.shrineOfferingReactions[game?.storyFlags?.shrineOffering];
+        const lines = (npc.lines || [npc.text]).map((t, i) => ({
+          name: npc.name, color: npc.color, portrait: npc.portrait || 'none', text: reaction && i === npc.shrineOfferingLine ? reaction.npc : t
         }));
         UI.startDialogue(lines, null);
         return;
@@ -235,6 +316,18 @@ const WORLD = (() => {
       drawNPC(npc);
     }
 
+    const destination = tapPath[0];
+    if (destination) {
+      const x = destination.tx * TILE + TILE / 2, y = destination.ty * TILE + TILE / 2;
+      ctx.strokeStyle = '#e6b6ff';
+      ctx.fillStyle = '#d3a1ff40';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(x, y + 6, 10, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
     // Draw player
     drawPlayer();
 
@@ -257,7 +350,8 @@ const WORLD = (() => {
 
     // Tile hover info overlay
     const hoverInfo = getHoverInfo();
-    if (hoverInfo) {
+    const hoverPoint = INPUT.isTouch() ? inspectPoint : INPUT.getMousePos();
+    if (hoverInfo && hoverPoint) {
       ctx.fillStyle = 'rgba(0,0,0,0.85)';
       const padding = 12;
       const lineHeight = 18;
@@ -271,7 +365,7 @@ const WORLD = (() => {
       const boxWidth = maxWidth + padding * 2;
       
       // Position box near mouse but keep it on screen
-      const mousePos = INPUT.getMousePos();
+      const mousePos = hoverPoint;
       let boxX = mousePos.x + 20;
       let boxY = mousePos.y - boxHeight - 20;
       
@@ -863,6 +957,8 @@ const WORLD = (() => {
   function getPlayerTile() { return { tx: player.tx, ty: player.ty }; }
   function getPlayerPos()  { return { px: player.px, py: player.py }; }
   function setPlayerPos(tx, ty) {
+    tapPath = [];
+    player.moving = false;
     player.tx = tx; player.ty = ty;
     player.px = tx * TILE; player.py = ty * TILE;
     updateCamera();
@@ -872,6 +968,18 @@ const WORLD = (() => {
   function updateTileHoverInfo(dt, game) {
     if (!game || !game.party) return;
     
+    if (INPUT.isTouch()) {
+      const point = INPUT.consumeLongPress();
+      if (point) {
+        const { tx, ty } = tileAtPoint(point);
+        tapPath = [];
+        inspectPoint = point;
+        hoverInfo = getTileInfo(tx, ty, game);
+      }
+      return;
+    }
+    if (inspectPoint) hoverInfo = inspectPoint = null;
+
     // Get mouse position in world coordinates
     const mousePos = INPUT.getMousePos();
     if (!mousePos) {
@@ -957,6 +1065,8 @@ const WORLD = (() => {
     getPlayerTile, getPlayerPos, setPlayerPos,
     getLocationName,
     collectedChests: () => collectedChests,
+    setCollectedChests: obj => { collectedChests = { ...obj }; },
+    clearTapPath: () => { tapPath = []; },
     getHoverInfo,
   };
 })();

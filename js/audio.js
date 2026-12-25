@@ -13,6 +13,11 @@ const AUDIO = (() => {
   let loopTimer    = null;
   let musicEnabled = true;
   let sfxEnabled   = true;
+  let needsGesture = true;
+  let resumeTrack = null;
+  let crossfadeTimer = null;
+  const unlockEvents = ['touchend', 'pointerup', 'keydown', 'mousedown'];
+  const musicOscillators = new Set();
 
   // ── Note frequency table ───────────────────────────────────
   const N = {
@@ -30,6 +35,7 @@ const AUDIO = (() => {
 
   // ── Init ───────────────────────────────────────────────────
   function init() {
+    if (ctx) return;
     try {
       ctx = new (window.AudioContext || window.webkitAudioContext)();
     } catch (e) { return; }
@@ -65,9 +71,57 @@ const AUDIO = (() => {
     } catch (e) { return null; }
   }
 
-  function ensureCtx() {
+  function ensureCtx(gesture = false) {
     if (!ctx) init();
-    if (ctx && ctx.state === 'suspended') ctx.resume();
+    if (!ctx || document.hidden || (needsGesture && !gesture)) return;
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+      return ctx.resume().catch(() => {});
+    }
+  }
+
+  function unlock() {
+    const resumed = ensureCtx(true);
+    if (!ctx || document.hidden) return;
+    const source = ctx.createBufferSource();
+    source.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+    source.connect(ctx.destination);
+    source.onended = () => source.disconnect();
+    source.start();
+
+    function finish() {
+      if (ctx.state !== 'running' || document.hidden || !needsGesture) return;
+      needsGesture = false;
+      for (const event of unlockEvents) document.removeEventListener(event, unlock);
+      if (musicEnabled && resumeTrack) playMusic(resumeTrack);
+    }
+    if (resumed) resumed.then(finish, () => {});
+    finish();
+  }
+
+  function listenForUnlock() {
+    for (const event of unlockEvents) document.addEventListener(event, unlock, { once: false });
+  }
+
+  function pauseForGesture() {
+    needsGesture = true;
+    if (crossfadeTimer) { clearTimeout(crossfadeTimer); crossfadeTimer = null; }
+    clearMusicSchedule();
+    currentTrack = null;
+    fadeMusic(0);
+    listenForUnlock();
+  }
+
+  function installUnlock(track) {
+    resumeTrack = track;
+    listenForUnlock();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden || !ctx) return;
+      pauseForGesture();
+      ctx.suspend().catch(() => {});
+    });
+    ctx?.addEventListener('statechange', () => {
+      if (ctx.state === 'interrupted') pauseForGesture();
+    });
   }
 
   // ── Low-level note player ──────────────────────────────────
@@ -89,6 +143,12 @@ const AUDIO = (() => {
 
     osc.connect(g);
     g.connect(dest || sfxGain);
+    if (dest === musicGain) musicOscillators.add(osc);
+    osc.onended = () => {
+      musicOscillators.delete(osc);
+      osc.disconnect();
+      g.disconnect();
+    };
     osc.start(t);
     osc.stop(t + dur + 0.05);
   }
@@ -317,17 +377,26 @@ const AUDIO = (() => {
   };
 
   // ── Music playback engine ──────────────────────────────────
-  function fadeMusic(target, dur) {
+  function fadeMusic(target, dur = 0) {
     if (!musicGain) return;
     musicGain.gain.cancelScheduledValues(ctx.currentTime);
     musicGain.gain.setValueAtTime(musicGain.gain.value, ctx.currentTime);
-    musicGain.gain.linearRampToValueAtTime(target, ctx.currentTime + dur);
+    if (dur) musicGain.gain.linearRampToValueAtTime(target, ctx.currentTime + dur);
+    else musicGain.gain.setValueAtTime(target, ctx.currentTime);
+  }
+
+  function clearMusicSchedule() {
+    if (loopTimer) { clearTimeout(loopTimer); loopTimer = null; }
+    for (const osc of musicOscillators) osc.stop();
+    musicOscillators.clear();
   }
 
   function playMusic(name) {
-    if (!ctx || !musicEnabled) return;
-    if (currentTrack === name) return;
-    if (loopTimer) { clearTimeout(loopTimer); loopTimer = null; }
+    resumeTrack = name;
+    if (!ctx || !musicEnabled || needsGesture || document.hidden) return;
+    if (currentTrack === name) { fadeMusic(0.36, 0.2); return; }
+    if (crossfadeTimer) { clearTimeout(crossfadeTimer); crossfadeTimer = null; }
+    clearMusicSchedule();
     currentTrack = name;
 
     const track = TRACKS[name];
@@ -337,7 +406,6 @@ const AUDIO = (() => {
 
     function loop() {
       if (currentTrack !== name || !ctx) return;
-      ensureCtx();
       const start = ctx.currentTime + 0.06;
       let maxDur = 0;
       for (const layer of track.layers) {
@@ -351,25 +419,41 @@ const AUDIO = (() => {
   }
 
   function stopMusic() {
-    if (loopTimer) { clearTimeout(loopTimer); loopTimer = null; }
+    if (crossfadeTimer) { clearTimeout(crossfadeTimer); crossfadeTimer = null; }
     currentTrack = null;
     fadeMusic(0, 0.5);
+    crossfadeTimer = setTimeout(clearMusicSchedule, 500);
   }
 
   function crossfadeTo(name, ms) {
-    if (!ctx) return;
+    if (crossfadeTimer) clearTimeout(crossfadeTimer);
+    resumeTrack = name;
+    if (!ctx || !musicEnabled || needsGesture || document.hidden) return;
+    if (currentTrack === name) { fadeMusic(0.36, 0.2); return; }
     const half = (ms || 1200) / 2;
     fadeMusic(0, half / 1000);
-    setTimeout(() => playMusic(name), half);
+    crossfadeTimer = setTimeout(() => playMusic(name), half);
   }
 
   // ── SFX ───────────────────────────────────────────────────
   function sfxN(freq, dur, vol, wave, delay) {
-    if (!ctx || !sfxEnabled) return;
+    if (!ctx || !sfxEnabled || needsGesture || document.hidden) return;
     playNote(freq, dur, vol, wave || 'sine', ctx.currentTime + (delay || 0.01), sfxGain);
   }
 
   const sfx = {
+    break() {
+      sfxN(58, 0.24, 0.32, 'triangle');
+      [N.D5, N.A5, N.C6].forEach((freq, i) => sfxN(freq, 0.21, 0.12, 'sine', 0.06 + i * 0.04));
+    },
+    momentum(pips) {
+      for (let i = 0; i < pips; i++) sfxN(N.E5 * 2 ** (i / 4), 0.12, 0.17, 'triangle', 0.02 + i * 0.05);
+    },
+    latentReady() {
+      sfxN(N.D5, 0.24, 0.16, 'triangle');
+      sfxN(N.A5, 0.28, 0.12, 'sine', 0.08);
+      sfxN(N.D5 * 2, 0.35, 0.13, 'sine', 0.15);
+    },
     menuSelect() {
       ensureCtx();
       sfxN(N.G5,  0.055, 0.26, 'sine');
@@ -604,7 +688,7 @@ const AUDIO = (() => {
   }
 
   function playBuf(key, vol) {
-    if (!ctx || !sfxEnabled || !realBufs[key]) return false;
+    if (!ctx || !sfxEnabled || needsGesture || document.hidden || !realBufs[key]) return false;
     const src = ctx.createBufferSource();
     src.buffer = realBufs[key];
     const g = ctx.createGain();
@@ -632,12 +716,13 @@ const AUDIO = (() => {
   function toggleMusic() {
     musicEnabled = !musicEnabled;
     if (!musicEnabled) stopMusic();
+    else if (resumeTrack) playMusic(resumeTrack);
     return musicEnabled;
   }
   function toggleSfx() { sfxEnabled = !sfxEnabled; return sfxEnabled; }
 
   return {
-    init, ensureCtx,
+    init, ensureCtx, installUnlock,
     playMusic, stopMusic, crossfadeTo,
     sfx,
     toggleMusic, toggleSfx,

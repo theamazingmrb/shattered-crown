@@ -7,7 +7,7 @@ Guidance for AI coding agents (Claude Code, Cursor, Windsurf, Codex, etc.) worki
 A browser tactical-RPG built with **vanilla JavaScript + HTML5 Canvas**. No dependencies, no build step, no framework. You open `index.html` and it runs.
 
 - **Do not** add a bundler, package.json, TypeScript, npm deps, or a framework. The "no build step" constraint is a feature, not an oversight.
-- All rendering is procedural Canvas 2D. Sprites/audio come from CC0 Kenney assets in `assets/`.
+- Game rendering uses Canvas 2D. Touch controls are native HTML buttons. Sprites and sound effects include CC0 Kenney assets in `assets/`.
 
 ## Run & test
 
@@ -23,7 +23,12 @@ A browser tactical-RPG built with **vanilla JavaScript + HTML5 Canvas**. No depe
     s.TCPServer(('',8991),H).serve_forever()"
   ```
 - Then open `http://localhost:8991/index.html`.
-- **No automated tests exist.** "Testing" means driving the game in a browser and watching behavior/console. When verifying combat math, note that `DATA` functions (`counterMult`, `backAttackMult`, `isFlanked`, `adjacentAllies`, `getBanter`) are exported and callable from the console.
+- Run both dependency-free checks from the project root:
+  ```sh
+  node tests/verify.mjs
+  for f in js/*.js; do node --check "$f"; done
+  ```
+- Drive the affected flow in a browser and watch the console. Check desktop keyboard and mouse and touch at 390×844 and 844×390. The `DATA` combat helpers (`counterMult`, `backAttackMult`, `isFlanked`, `adjacentAllies`, `getBanter`) are also callable from the console.
 - **Cache gotcha:** Chrome may keep running old JS even after reload / `location.reload(true)`. If a change doesn't take effect, use the no-cache server **and open a fresh tab**.
 
 ## Architecture

@@ -558,13 +558,33 @@ const UI = (() => {
   const CHAR_DELAY     = 28; // ms per character
   let dialogueActive   = false;
   let onDialogueDone   = null;
-  let choiceResult     = null;
   let waitingForChoice = false;
   let choiceHighlight  = 0;
   let pendingChoiceId  = null;
 
+  let choiceCallback = null;
+  function onChoice(cb) { choiceCallback = cb; }
+
+  function choose(index) {
+    const id = pendingChoiceId;
+    const cb = choiceCallback || window._GAME_choiceCallback;
+    choiceCallback = null;
+    window._GAME_choiceCallback = null;
+    pendingChoiceId = null;
+    if (cb && id) cb(id, index);
+    advanceDialogue();
+  }
+
+  function choiceRect(index) {
+    const step = INPUT.isTouch() ? 44 : 36;
+    const h = INPUT.isTouch() ? 39 : 30;
+    return { x: 90, y: H - 16 - currentLine.choices.length * step + index * step, w: W - 110, h };
+  }
+
   function startDialogue(lines, cb) {
     if (!lines || lines.length === 0) { if (cb) cb(); return; }
+    INPUT.clearClicks();
+    choiceCallback = null;
     dialogueQueue  = lines.slice();
     onDialogueDone = cb || null;
     dialogueActive = true;
@@ -636,36 +656,12 @@ const UI = (() => {
       // Arrow keys to navigate choice
       if (INPUT.wasPressed('ArrowUp')   || INPUT.wasPressed('w')) choiceHighlight = Math.max(0, choiceHighlight - 1);
       if (INPUT.wasPressed('ArrowDown') || INPUT.wasPressed('s')) choiceHighlight = Math.min((currentLine.choices||[]).length - 1, choiceHighlight + 1);
-      if (INPUT.didAdvance()) {
-        choiceResult = choiceHighlight;
-        // Dispatch the choice event
-        if (pendingChoiceId) {
-          const cid = pendingChoiceId;
-          const cv  = choiceHighlight;
-          pendingChoiceId = null;
-          waitingForChoice = false;
-          advanceDialogue();
-          // Fire callback through main game after small delay
-          if (window._GAME_choiceCallback) window._GAME_choiceCallback(cid, cv);
-        }
-      }
-      // Also handle click on choice buttons
+      if (INPUT.didAdvance()) { choose(choiceHighlight); return; }
       const click = INPUT.consumeClick();
-      if (click && currentLine.choices) {
-        const baseY = H - 130 + 70;
-        for (let i = 0; i < currentLine.choices.length; i++) {
-          const by = baseY + i * 38;
-          if (click.y >= by && click.y <= by + 32 && click.x >= 80 && click.x <= W - 80) {
-            choiceHighlight = i;
-            choiceResult = i;
-            const cid = pendingChoiceId;
-            pendingChoiceId = null;
-            waitingForChoice = false;
-            advanceDialogue();
-            if (window._GAME_choiceCallback) window._GAME_choiceCallback(cid, i);
-            break;
-          }
-        }
+      if (click) {
+        const rects = currentLine.choices.map((_, i) => choiceRect(i));
+        const index = hitIndex(click, rects);
+        if (index >= 0) choose(index);
       }
       return;
     }
@@ -692,7 +688,7 @@ const UI = (() => {
     }
     // Also allow click to advance
     const click = INPUT.consumeClick();
-    if (click && click.y > H - 160) {
+    if (click && (INPUT.isTouch() || click.y > H - 160)) {
       if (charIndex < currentLine.text.length) {
         charIndex = currentLine.text.length;
       } else {
@@ -703,7 +699,8 @@ const UI = (() => {
 
   function drawDialogue() {
     if (!dialogueActive || !currentLine) return;
-    const x = 0, y = H - 145, w = W, h = 145;
+    const h = waitingForChoice ? 80 + currentLine.choices.length * (INPUT.isTouch() ? 44 : 36) : 145;
+    const x = 0, y = H - h, w = W;
 
     // Background panel — Kenney border with dark centre fallback
     if (typeof SPRITES === 'undefined' || !SPRITES.drawPanel(ctx, 'brown', x, y, w, h, 18)) {
@@ -742,23 +739,22 @@ const UI = (() => {
 
     // Dialogue text
     ctx.fillStyle = '#ffffff';
-    ctx.font = '14px Georgia';
+    ctx.font = INPUT.isTouch() ? '20px Georgia' : '14px Georgia';
     const textToShow = currentLine.text.substring(0, charIndex);
-    drawWrappedText(ctx, textToShow, x+90, y+34, w - 110, 19, 4);
+    drawWrappedText(ctx, textToShow, x+90, y+34, w - 110, INPUT.isTouch() ? 24 : 19, 4);
 
     // Choice buttons
     if (waitingForChoice && currentLine.choices) {
-      const baseY = y + 72;
       for (let i = 0; i < currentLine.choices.length; i++) {
-        const by = baseY + i * 36;
+        const { x, y: by, w, h } = choiceRect(i);
         const isHl = i === choiceHighlight;
         ctx.fillStyle = isHl ? 'rgba(80,60,120,0.95)' : 'rgba(20,16,36,0.9)';
-        ctx.fillRect(90, by, w - 100, 30);
+        ctx.fillRect(x, by, w, h);
         ctx.strokeStyle = isHl ? '#aa88ff' : '#554466';
         ctx.lineWidth = 1;
-        ctx.strokeRect(90, by, w - 100, 30);
+        ctx.strokeRect(x, by, w, h);
         ctx.fillStyle = isHl ? '#ffffff' : '#ccbbdd';
-        ctx.font = isHl ? 'bold 13px Georgia' : '13px Georgia';
+        ctx.font = (isHl ? 'bold ' : '') + (INPUT.isTouch() ? '19px' : '13px') + ' Georgia';
         ctx.textAlign = 'left';
         ctx.fillText((isHl ? '▶  ' : '   ') + currentLine.choices[i], 100, by + 8);
       }
@@ -770,7 +766,7 @@ const UI = (() => {
         ctx.fillStyle = '#ffdd88';
         ctx.font = '11px Georgia';
         ctx.textAlign = 'right';
-        ctx.fillText('[ Space / Enter / Click ]', w - 10, y + h - 12);
+        ctx.fillText(INPUT.isTouch() ? 'Tap or press A' : '[ Space / Enter / Click ]', w - 10, y + h - 12);
       }
     }
     ctx.textAlign = 'left';
@@ -791,7 +787,15 @@ const UI = (() => {
   }
   initStars();
 
-  function drawTitle(t) {
+  function titleRow(i) {
+    return { x: 250, y: 353 + i * 35, w: 400, h: 35 };
+  }
+
+  function titleHit(click, count) {
+    return hitIndex(click, Array.from({ length: count }, (_, i) => titleRow(i)));
+  }
+
+  function drawTitle(t, menuItems, menuSelIdx = 0) {
     // Deep space background
     const sky = ctx.createLinearGradient(0, 0, 0, H);
     sky.addColorStop(0, '#04020e');
@@ -871,15 +875,11 @@ const UI = (() => {
     ctx.beginPath(); ctx.moveTo(180, 345); ctx.lineTo(720, 345); ctx.stroke();
 
     // Menu items (passed in from main.js)
-    const menuItems   = arguments[1] || null;
-    const menuSelIdx  = arguments[2] || 0;
-    const menuStartY  = 368;
-    const menuItemH   = 38;
 
     if (menuItems && menuItems.length) {
       for (let i = 0; i < menuItems.length; i++) {
         const item = menuItems[i];
-        const iy   = menuStartY + i * menuItemH;
+        const { y: iy, h: menuItemH } = titleRow(i);
         const sel  = i === menuSelIdx;
         // Hover background
         if (sel) {
@@ -900,7 +900,7 @@ const UI = (() => {
         const isLoad   = item.action === 'load';
         const isEmpty  = item.action === 'empty';
         ctx.fillStyle  = sel ? '#ffe898' : isEmpty ? '#555544' : isLoad ? '#aaddff' : '#ccbb88';
-        ctx.font       = sel ? 'bold 17px Georgia' : '16px Georgia';
+        ctx.font       = (sel ? 'bold ' : '') + (INPUT.isTouch() ? '22px' : '17px') + ' Georgia';
         ctx.textAlign  = 'center';
         ctx.fillText(item.label, 450, iy + menuItemH / 2 - 5);
       }
@@ -914,7 +914,7 @@ const UI = (() => {
     }
 
     // Lore flavor text cycling (pushed down if menu shown)
-    const loreY = menuItems ? menuStartY + menuItems.length * menuItemH + 22 : 432;
+    const loreY = menuItems ? titleRow(menuItems.length).y + 12 : 432;
     const loreLines = [
       '"The Crown was not made to be worn. It was made to hold a dream in place."',
       '"Do not let it wake."  — Oldest inscription, Valdris founding vault',
@@ -934,10 +934,10 @@ const UI = (() => {
       ctx.globalAlpha = 1;
     }
 
-    ctx.fillStyle = '#3a3028';
-    ctx.font = '12px Georgia';
+    ctx.fillStyle = '#a39483';
+    ctx.font = INPUT.isTouch() ? '17px Georgia' : '12px Georgia';
     ctx.textAlign = 'center';
-    ctx.fillText('↑↓ Navigate  ·  Enter Select  ·  2-3 hours  ·  No install', 450, 598);
+    ctx.fillText(INPUT.isTouch() ? 'Tap a menu option' : '↑↓ Navigate  ·  Enter Select', 450, 608);
 
     drawParticles();
     ctx.textAlign = 'left';
@@ -1706,7 +1706,7 @@ const UI = (() => {
     // Frame counter / skip hint (inside bottom bar)
     ctx.fillStyle = `rgba(120,100,70,${prologueFadeAmt * 0.65})`;
     ctx.font = '11px Georgia';
-    ctx.fillText(`${prologueFrame+1} / ${DATA.STORY.prologueFrames.length}  —  Space/Enter to skip`, W/2, H - barH/2);
+    ctx.fillText(INPUT.isTouch() ? 'Tap to skip' : 'Enter to skip · Space for next scene', W/2, H - barH/2);
     ctx.textAlign = 'left';
   }
 
@@ -1755,24 +1755,28 @@ const UI = (() => {
     if (INPUT.wasPressed('ArrowDown') || INPUT.wasPressed('s') || INPUT.wasPressed('S'))
       shopIdx = Math.min(Math.max(0, rows.length - 1), shopIdx + 1);
 
-    const confirm = INPUT.wasPressed('Enter') || INPUT.wasPressed(' ');
+    let acted = INPUT.didAdvance();
     const click = INPUT.consumeClick();
-    let acted = confirm;
     if (click) {
-      // Tab clicks
-      if (click.y >= 70 && click.y <= 96) {
-        if (click.x >= 60 && click.x < 200) { shopTab = 0; shopIdx = 0; }
-        else if (click.x >= 200 && click.x < 340) { shopTab = 1; shopIdx = 0; }
+      if (hit(click, W-140, H-48, 100, 28)) { closeShop(); return; }
+      const tab = hitIndex(click, [0, 1].map(i => ({ x: 60 + i * 140, y: 70, w: 130, h: 26 })));
+      if (tab >= 0) { shopTab = tab; shopIdx = 0; return; }
+      const { size, height, start } = shopPage();
+      if (hit(click, 650, 478, 82, 46)) {
+        shopIdx = Math.max(0, start - size);
+        return;
       }
-      // Row click → select; second click / on-row click acts
-      const rowY0 = 120;
-      const ri = Math.floor((click.y - rowY0) / 30);
-      if (ri >= 0 && ri < rows.length && click.x >= 50 && click.x <= 620) {
-        if (shopIdx === ri) acted = true; else shopIdx = ri;
+      if (hit(click, 754, 478, 82, 46)) {
+        if (start + size < rows.length) shopIdx = start + size;
+        return;
       }
-      // Exit button (bottom)
-      if (click.x >= W-140 && click.x <= W-40 && click.y >= H-48 && click.y <= H-20) {
-        closeShop(); return;
+      const rects = rows.slice(start, start + size).map((_, i) =>
+        ({ x: 46, y: 120 + i * height, w: 578, h: height - 2 }));
+      const index = hitIndex(click, rects);
+      if (index >= 0) {
+        const row = start + index;
+        acted = shopIdx === row;
+        shopIdx = row;
       }
     }
 
@@ -1787,7 +1791,14 @@ const UI = (() => {
         const nr = shopRows();
         if (shopIdx >= nr.length) shopIdx = Math.max(0, nr.length - 1);
       }
+      shopIdx = Math.min(shopIdx, Math.max(0, shopRows().length - 1));
     }
+  }
+
+  function shopPage() {
+    const height = INPUT.isTouch() ? 44 : 30;
+    const size = Math.floor(420 / height);
+    return { size, height, start: Math.floor(shopIdx / size) * size };
   }
 
   function drawShop() {
@@ -1829,21 +1840,23 @@ const UI = (() => {
       ctx.fillStyle = '#887766'; ctx.font = 'italic 14px Georgia';
       ctx.fillText(shopTab === 0 ? 'Nothing in stock.' : 'You have nothing to sell.', 60, rowY0 + 20);
     }
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i], y = rowY0 + i * 30;
+    const { size, height, start } = shopPage();
+    const rowTextY = INPUT.isTouch() ? 27 : 16;
+    for (let i = start; i < Math.min(start + size, rows.length); i++) {
+      const r = rows[i], y = rowY0 + (i - start) * height;
       const sel = i === shopIdx;
-      if (sel) { ctx.fillStyle = 'rgba(120,80,30,0.45)'; roundRect(ctx, 46, y-2, 578, 28, 4); ctx.fill(); }
-      ctx.fillStyle = sel ? '#ffe9b0' : '#ccbb99'; ctx.font = '14px Georgia';
-      ctx.fillText(r.name + (r.count ? ` ×${r.count}` : ''), 56, y + 16);
+      if (sel) { ctx.fillStyle = 'rgba(120,80,30,0.45)'; roundRect(ctx, 46, y, 578, height - 2, 4); ctx.fill(); }
+      ctx.fillStyle = sel ? '#ffe9b0' : '#ccbb99'; ctx.font = INPUT.isTouch() ? '18px Georgia' : '14px Georgia';
+      ctx.fillText(r.name + (r.count ? ` ×${r.count}` : ''), 56, y + rowTextY);
       ctx.fillStyle = '#99aa88'; ctx.font = '11px Georgia';
-      ctx.fillText(r.desc || '', 250, y + 16);
+      ctx.fillText(r.desc || '', 265, y + rowTextY, 320);
       // Price (buy = full, sell = half shown)
       ctx.textAlign = 'right';
       ctx.fillStyle = shopTab === 0
         ? (shopApi.getGold() >= r.price ? '#ffdd66' : '#aa5544')
         : '#88cc88';
       ctx.font = 'bold 13px Georgia';
-      ctx.fillText(`${shopTab === 0 ? r.price : Math.floor(r.price/2)}g`, 616, y + 16);
+      ctx.fillText(`${shopTab === 0 ? r.price : Math.floor(r.price/2)}g`, 616, y + rowTextY);
       ctx.textAlign = 'left';
     }
 
@@ -1862,13 +1875,18 @@ const UI = (() => {
       }
     }
 
+    if (rows.length > size) {
+      drawPageControl(650, 478, '‹', start > 0, 82);
+      drawPageControl(754, 478, '›', start + size < rows.length, 82);
+    }
+
     // Message + controls
     if (shopMsg) {
       ctx.fillStyle = '#ffcc66'; ctx.font = 'italic 13px Georgia';
       ctx.fillText(shopMsg, 50, H-58);
     }
     ctx.fillStyle = '#777'; ctx.font = '11px Georgia';
-    ctx.fillText('↑↓ Select  ·  ←→ Buy/Sell  ·  Enter Confirm  ·  Esc Leave', 50, H-30);
+    ctx.fillText(INPUT.isTouch() ? 'Tap a row to select, then tap again or press A' : '↑↓ Select  ·  ←→ Buy/Sell  ·  Enter Confirm  ·  Esc Leave', 50, H-30);
     // Exit button
     ctx.fillStyle = 'rgba(80,30,20,0.7)'; roundRect(ctx, W-140, H-48, 100, 28, 4); ctx.fill();
     ctx.strokeStyle = '#aa5544'; roundRect(ctx, W-140, H-48, 100, 28, 4); ctx.stroke();
@@ -1905,7 +1923,7 @@ const UI = (() => {
     ctx.fillStyle = '#777777';
     ctx.font = '11px Georgia';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText('WASD/Arrows: Move  |  Enter/Space: Talk  |  Tab/I: Menu', 286, H-23);
+    ctx.fillText(INPUT.isTouch() ? 'Tap to walk or talk · Hold to inspect' : 'WASD/Arrows: Move  |  Enter/Space: Talk  |  Tab/I: Menu', 286, H-23);
 
     // Party status panel (top right)
     const px = W - 190, py = 8;
@@ -1984,7 +2002,14 @@ const UI = (() => {
   let menuEqChar  = 0;
   let menuSkChar  = 0;
   let menuBestiaryScroll = 0;
-  const MENU_TABS = ['Status','Equipment','Skills','Save','Bestiary'];
+  let menuLoreCallback = null;
+  let lorePage = 0;
+  const MENU_TABS = ['Status','Equipment','Skills','Save','Bestiary','Chronicle'];
+
+  function menuTabRect(i) { return { x: 60 + i * 130, y: 61, w: 124, h: 34 }; }
+  function charChipRect(i) { return { x: 56, y: 110 + i * 44, w: 108, h: 38 }; }
+  function saveSlotRect(i) { return { x: W/2 - 160, y: 190 + i * 60, w: 320, h: 45 }; }
+  function equipSlotRect(i) { return { x: 180, y: 140 + i * 56, w: 661, h: 48 }; }
 
   function openMenu(party) {
     menuOpen  = true;
@@ -1992,6 +2017,7 @@ const UI = (() => {
     menuParty = party;
     menuEqChar = 0;
     menuSkChar = 0;
+    lorePage = 0;
     if (typeof AUDIO !== 'undefined') AUDIO.sfx.menuOpen();
   }
 
@@ -2023,24 +2049,34 @@ const UI = (() => {
       }
     }
 
-    // Click handling
+    if (menuTab === 5) {
+      if (INPUT.wasPressed('ArrowUp')) changeLorePage(-1);
+      if (INPUT.wasPressed('ArrowDown')) changeLorePage(1);
+    }
+
     const click = INPUT.consumeClick();
-    if (click) {
-      // Tab buttons
-      for (let i = 0; i < MENU_TABS.length; i++) {
-        const tx = 60 + i * 140, ty = 50;
-        if (click.x >= tx && click.x <= tx+130 && click.y >= ty && click.y <= ty+32) {
-          menuTab = i;
-        }
+    if (!click) return;
+    if (hit(click, W-62, 17, 40, 30)) { closeMenu(); return; }
+    const tab = hitIndex(click, MENU_TABS.map((_, i) => menuTabRect(i)));
+    if (tab >= 0) { menuTab = tab; return; }
+    if ((menuTab === 1 || menuTab === 2) && menuParty) {
+      const char = hitIndex(click, menuParty.map((_, i) => charChipRect(i)));
+      if (char >= 0) {
+        if (menuTab === 1) menuEqChar = char; else menuSkChar = char;
+        return;
       }
-      // Close button
-      if (click.x >= W-60 && click.x <= W-20 && click.y >= 15 && click.y <= 45) {
-        closeMenu();
+      if (menuTab === 1) handleEquipClick(click, menuParty, inventory);
+    }
+    if (menuTab === 3) {
+      const slot = hitIndex(click, [0, 1, 2].map(saveSlotRect));
+      if (slot >= 0 && menuSaveCallback) {
+        menuSaveCallback(slot);
+        AUDIO.sfx.equip();
       }
-      // Equipment equip/unequip
-      if (menuTab === 1 && menuParty) {
-        handleEquipClick(click, menuParty, inventory);
-      }
+    }
+    if (menuTab === 5) {
+      if (hit(click, 90, 476, 120, 46)) changeLorePage(-1);
+      else if (hit(click, 690, 476, 120, 46)) changeLorePage(1);
     }
   }
 
@@ -2048,11 +2084,10 @@ const UI = (() => {
     if (!party || !inventory) return;
     const ch = party[menuEqChar];
     if (!ch) return;
-    // Slot buttons (3 slots, each row y ~ 180+slot*50)
-    const slotY = [200, 250, 300];
     const slots = ['weapon','armor','accessory'];
     for (let s = 0; s < 3; s++) {
-      if (click.y >= slotY[s] && click.y <= slotY[s]+40) {
+      const { x, y, w, h } = equipSlotRect(s);
+      if (hit(click, x, y, w, h)) {
         // Clicked slot — try to cycle equipment available for this slot/char
         const slot = slots[s];
         const available = Object.keys(DATA.EQUIPMENT).filter(k => {
@@ -2089,7 +2124,7 @@ const UI = (() => {
     ctx.fillStyle = '#ffdd88';
     ctx.font = 'bold 20px Georgia';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('— MENU —', W/2, 52);
+    ctx.fillText('— MENU —', W/2, 44);
 
     // Close button
     ctx.fillStyle = '#443322';
@@ -2099,15 +2134,15 @@ const UI = (() => {
 
     // Tab buttons
     for (let i = 0; i < MENU_TABS.length; i++) {
-      const tx = 60 + i * 140, ty = 50;
+      const { x: tx, y: ty, w, h } = menuTabRect(i);
       const active = i === menuTab;
       ctx.fillStyle = active ? 'rgba(60,40,100,0.95)' : 'rgba(20,16,30,0.8)';
-      roundRect(ctx, tx, ty, 130, 32, 4); ctx.fill();
+      roundRect(ctx, tx, ty, w, h, 4); ctx.fill();
       ctx.strokeStyle = active ? '#aa88ff' : '#443355'; ctx.lineWidth = 1;
-      roundRect(ctx, tx, ty, 130, 32, 4); ctx.stroke();
+      roundRect(ctx, tx, ty, w, h, 4); ctx.stroke();
       ctx.fillStyle = active ? '#ffffff' : '#888888';
       ctx.font = active ? 'bold 13px Georgia' : '13px Georgia';
-      ctx.fillText(MENU_TABS[i], tx + 65, ty + 16);
+      ctx.fillText(MENU_TABS[i], tx + w/2, ty + h/2);
     }
 
     // Content area
@@ -2122,6 +2157,7 @@ const UI = (() => {
     else if (menuTab === 2) drawMenuSkills(party, cx, cy, cw, ch2);
     else if (menuTab === 3) drawMenuSave(cx, cy, cw, ch2);
     else if (menuTab === 4) drawMenuBestiary(cx, cy, cw, ch2);
+    else if (menuTab === 5) drawChronicle();
   }
 
   function drawMenuSave(x, y, w, h) {
@@ -2135,7 +2171,7 @@ const UI = (() => {
 
     // 3 save slot buttons
     for (let i = 0; i < 3; i++) {
-      const bx = x + w/2 - 160, by = y + 90 + i * 60;
+      const { x: bx, y: by } = saveSlotRect(i);
       const save = typeof SAVE !== 'undefined' ? SAVE.get(i) : null;
       ctx.fillStyle = 'rgba(30,20,50,0.8)';
       roundRect(ctx, bx, by, 320, 45, 6); ctx.fill();
@@ -2157,19 +2193,43 @@ const UI = (() => {
     ctx.font = '13px Georgia';
     ctx.fillStyle = '#665544';
     ctx.textAlign = 'center';
-    ctx.fillText('Click a slot to save. Load from the title screen.', x + w/2, y + h - 20);
+    ctx.fillText('Select a slot to save. Load from the title screen.', x + w/2, y + h - 20);
 
-    // Click detection for save slots
-    const click = INPUT.consumeClick();
-    if (click) {
-      for (let i = 0; i < 3; i++) {
-        const bx = x + w/2 - 160, by = y + 90 + i * 60;
-        if (click.x >= bx && click.x <= bx+320 && click.y >= by && click.y <= by+45) {
-          if (menuSaveCallback) menuSaveCallback(i);
-          if (typeof AUDIO !== 'undefined') AUDIO.sfx.equip();
-        }
-      }
-    }
+  }
+
+  const LORE_PAGE_SIZE = 2;
+
+  function changeLorePage(delta) {
+    const entries = menuLoreCallback?.() || [];
+    lorePage = Math.max(0, Math.min(lorePage + delta, Math.ceil(entries.length / LORE_PAGE_SIZE) - 1));
+  }
+
+  function drawPageControl(x, y, label, enabled, width = 120) {
+    ctx.fillStyle = enabled ? '#392454' : '#1c1527';
+    roundRect(ctx, x, y, width, 46, 4); ctx.fill();
+    ctx.fillStyle = enabled ? '#e9d1ff' : '#766785';
+    ctx.font = 'bold 18px Georgia'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + width/2, y + 23);
+  }
+
+  function drawChronicle() {
+    const entries = menuLoreCallback?.() || [];
+    const start = lorePage * LORE_PAGE_SIZE;
+    const pages = Math.max(1, Math.ceil(entries.length / LORE_PAGE_SIZE));
+    entries.slice(start, start + LORE_PAGE_SIZE).forEach((entry, i) => {
+      const y = 126 + i * 164;
+      ctx.fillStyle = '#e6bf83';
+      ctx.font = 'bold 20px Georgia';
+      ctx.fillText(entry.title, 90, y);
+      ctx.fillStyle = '#ded3ed';
+      ctx.font = '19px Georgia';
+      drawWrappedText(ctx, entry.text, 90, y + 28, 720, 23);
+    });
+    drawPageControl(90, 476, '‹ Previous', lorePage > 0);
+    drawPageControl(690, 476, 'Next ›', lorePage + 1 < pages);
+    ctx.fillStyle = '#c5aedc';
+    ctx.font = '18px Georgia';
+    ctx.fillText(`${lorePage + 1} / ${pages}`, W/2, 499);
   }
 
   function drawMenuStatus(party, x, y, w, h) {
@@ -2473,12 +2533,12 @@ const UI = (() => {
   let victoryParty   = null;  // party reference for portrait cards
   let victoryStats   = null;  // battle stats reference
 
-  function showVictory(lines, cb, stats) {
+  function showVictory(lines, cb, stats, party) {
     victoryActive = true;
     victoryTimer  = 4200;
     victoryLines  = lines || [];
     victoryCB     = cb || null;
-    victoryParty  = null;
+    victoryParty  = party || null;
     victoryStats  = stats || null;
     spawnParticles(W/2, H/3, 'victory', 22);
     spawnParticles(W/4, H/2, 'victory', 12);
@@ -2487,6 +2547,7 @@ const UI = (() => {
   function updateVictory(dt) {
     if (!victoryActive) return;
     victoryTimer -= dt;
+    if (INPUT.consumeClick() || INPUT.didAdvance()) victoryTimer = Math.min(victoryTimer, 300);
     updateParticles(dt);
     // Spawn trailing victory particles
     if (Math.random() < 0.12) {
@@ -2523,16 +2584,18 @@ const UI = (() => {
     ctx.beginPath(); ctx.moveTo(100, 120); ctx.lineTo(W-100, 120); ctx.stroke();
 
     // Reward lines (EXP, level ups, etc.)
+    const rewardStep = Math.min(26, 210 / Math.max(1, victoryLines.length));
+    const rewardEnd = 150 + victoryLines.length * rewardStep;
     for (let i = 0; i < victoryLines.length; i++) {
-      const lineAlpha = Math.min(1, alpha * (1.5 - i * 0.15));
+      const lineAlpha = alpha;
       ctx.fillStyle = `rgba(180,255,180,${lineAlpha})`;
       ctx.font = i === 0 ? 'bold 20px Georgia' : '16px Georgia';
-      ctx.fillText(victoryLines[i], W/2, 148 + i * 28);
+      ctx.fillText(victoryLines[i], W/2, 148 + i * rewardStep);
     }
 
     // Battle stats box (if provided)
     if (victoryStats) {
-      const statsY = 240 + victoryLines.length * 28;
+      const statsY = rewardEnd + 12;
       const boxW = 420, boxH = 120;
       const boxX = W/2 - boxW/2;
       ctx.fillStyle = `rgba(8,6,20,${alpha * 0.9})`;
@@ -2567,7 +2630,7 @@ const UI = (() => {
       sy += 20;
 
       // Enemies defeated
-      ctx.fillText(`Enemies Defeated: ${victoryStats.enemiesDefeated || 0}`, statX1, sy);
+      ctx.fillText(`Enemies Defeated: ${Object.values(victoryStats.enemiesKilled || {}).reduce((sum, count) => sum + count, 0)}`, statX1, sy);
 
       // Damage stats column 2
       sy = statsY + 38;
@@ -2577,6 +2640,9 @@ const UI = (() => {
       ctx.fillText(`Damage Dealt: ${totalDealt}`, statX2, sy);
       sy += 20;
       ctx.fillText(`Damage Taken: ${totalTaken}`, statX2, sy);
+      const mvp = (victoryParty || []).map(ch => [ch.name, victoryStats.damageDealt[ch.name] || 0])
+        .sort((a, b) => b[1] - a[1])[0];
+      if (mvp) ctx.fillText(`MVP: ${mvp[0]} · ${mvp[1]} damage`, statX2, sy + 20);
     }
 
     // Party portrait row (if provided)
@@ -2584,7 +2650,7 @@ const UI = (() => {
       const cardW = 140, cardH = 90;
       const totalW = victoryParty.length * (cardW + 12) - 12;
       const startX = W/2 - totalW/2;
-      const cardY = 280;
+      const cardY = rewardEnd + (victoryStats ? 145 : 18);
 
       for (let i = 0; i < victoryParty.length; i++) {
         const ch = victoryParty[i];
@@ -2727,7 +2793,7 @@ const UI = (() => {
         ctx.shadowBlur  = 12;
         ctx.fillStyle   = `rgba(255,180,180,${a})`;
         ctx.font        = '19px Georgia';
-        ctx.fillText('Press Enter to Retry', W/2, H/2 + 52);
+        ctx.fillText(INPUT.isTouch() ? 'Tap or press Enter to retry' : 'Press Enter to Retry', W/2, H/2 + 52);
         ctx.shadowBlur  = 0;
       }
 
@@ -2983,6 +3049,17 @@ const UI = (() => {
     if (line) ctx2.fillText(line, x, y + count * lineHeight);
   }
 
+  function hit(point, x, y, w, h, scale = 1) {
+    const slop = INPUT.hitSlop(scale);
+    return !!point && point.x >= x - slop && point.x <= x + w + slop &&
+      point.y >= y - slop && point.y <= y + h + slop;
+  }
+
+  function hitIndex(point, rects) {
+    const exact = rects.findIndex(({ x, y, w, h }) => hit(point, x, y, w, h, 0));
+    return exact >= 0 ? exact : rects.findIndex(({ x, y, w, h }) => hit(point, x, y, w, h));
+  }
+
   function roundRect(ctx2, x, y, w, h, r) {
     ctx2.beginPath();
     ctx2.moveTo(x+r, y);
@@ -3017,15 +3094,16 @@ const UI = (() => {
     drawPortrait,
     // dialogue
     startDialogue, updateDialogue, drawDialogue,
-    isDialogueActive: () => dialogueActive,
+    isDialogueActive: () => dialogueActive, onChoice,
     // title
-    drawTitle,
+    drawTitle, titleHit,
     // prologue
     startPrologue, updatePrologue, drawPrologue,
     // world HUD
     drawWorldHUD,
     // menu
     openMenu, closeMenu, isMenuOpen, updateMenu, drawMenu,
+    setLoreCallback: (fn) => { menuLoreCallback = fn; },
     setSaveCallback: (fn) => { menuSaveCallback = fn; },
     setBestiaryCallback: (fn) => { menuBestiaryCallback = fn; },
     // act banner
@@ -3045,7 +3123,7 @@ const UI = (() => {
     // battle quotes (banter)
     showBattleQuote, updateBattleQuote, drawBattleQuote,
     // util
-    drawWrappedText, roundRect, hexAlpha,
+    drawWrappedText, roundRect, hexAlpha, hit,
     // stars
     stars,
     // canvas

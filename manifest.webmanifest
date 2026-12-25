@@ -1,0 +1,12 @@
+{
+  "name": "Shattered Crown: Echoes of Valdris",
+  "short_name": "Shattered Crown",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#10091f",
+  "background_color": "#070611",
+  "icons": [
+    { "src": "assets/icon-180.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

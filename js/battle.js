@@ -36,6 +36,12 @@ const BATTLE = (() => {
   let moveHighlight    = [];
   let targetHighlight  = [];
   let pendingMove      = null;
+  let pendingCell      = null;
+  let skillPage = 0;
+  let battleId = null;
+  let clearedQuickSaveId = null;
+  const QUICK_SAVE_KEY = 'shattered_crown_battle_save';
+  const SKILLS_PER_PAGE = 5;
 
   let floatingTexts    = [];
   let onBattleEnd      = null;
@@ -68,6 +74,7 @@ const BATTLE = (() => {
   let battleInventory = {}; // consumable key -> count
   let selectedItemKey = null;
   let battleDrops = []; // items dropped by defeated enemies
+  let encounterDrops = [];
 
   // Battle stats tracking
   let battleStats = {
@@ -94,6 +101,9 @@ const BATTLE = (() => {
   // ── Setup ────────────────────────────────────────────────────
   function startBattle(battleDef, partyState, cb, difficultyMode, consumables) {
     units           = [];
+    battleId        = battleDef.id;
+    pendingCell     = null;
+    hoveredUnit     = null;
     floatingTexts   = [];
     if (UI.clearProjectiles) UI.clearProjectiles();
     selectedSkillKey = null;
@@ -118,6 +128,7 @@ const BATTLE = (() => {
     difficulty = difficultyMode || 'normal';  // Store difficulty for damage calcs
     battleInventory = consumables ? {...consumables} : {};
     battleDrops = [];
+    encounterDrops = battleDef.drops || [];
     battleStats = {
       damageDealt: {},
       damageTaken: {},
@@ -209,8 +220,6 @@ const BATTLE = (() => {
       units._theronReinforceUnit = partyState.find(p => p.name === 'Theron');
     }
 
-    // Compute first turn queue
-    buildTurnQueue();
     phase = 'init';
     advanceCT();
   }
@@ -235,17 +244,26 @@ const BATTLE = (() => {
 
   // ── Turn queue ───────────────────────────────────────────────
   function buildTurnQueue() {
-    // Simulate CT advancement to preview next 8 units
-    const sim = units.filter(u => !u.dead).map(u => ({ name:u.name, color:u.color, spd:u.spd, ct: u.ct, isPlayer: u.isPlayer }));
+    // Simulate CT advancement without consuming the real buffs or stagger.
+    const actingEnemy = phase === 'enemyTurn' ? units[currentUnitIdx] : null;
+    const sim = units.filter(u => !u.dead).map(u => ({
+      name: u.name, color: u.color, spd: u.spd, ct: u.ct, isPlayer: u.isPlayer,
+      buffs: u.buffs.filter(b => b.stat === 'spd').map(b => ({ ...b })),
+      skip: !u.isPlayer && u !== actingEnemy && u.staggerSkipPending,
+    }));
     turnQueue = [];
+    if (!sim.length) return;
     let safety = 0;
     while (turnQueue.length < 8 && safety++ < 50000) {
       for (const s of sim) {
-        s.ct += s.spd;
+        s.ct += getBuffedStat(s, 'spd');
         if (s.ct >= 100) {
           s.ct = 0;
-          turnQueue.push({ name: s.name, color: s.color, isPlayer: s.isPlayer });
-          if (turnQueue.length >= 8) break;
+          tickBuffs(s);
+          if (s.skip) s.skip = false;
+          else turnQueue.push({ name: s.name, color: s.color, isPlayer: s.isPlayer });
+          // advanceCT starts the next scan from the first unit.
+          break;
         }
       }
     }
@@ -254,12 +272,11 @@ const BATTLE = (() => {
   // ── CT system ────────────────────────────────────────────────
   function advanceCT() {
     if (checkBattleOver()) return;
-    buildTurnQueue();
     let safety = 0;
     while (safety++ < 20000) {
       const alive = units.filter(u => !u.dead);
       for (const u of alive) {
-        u.ct += u.spd;
+        u.ct += getBuffedStat(u, 'spd');
         if (u.ct >= 100) {
           u.ct = 0;
           battleTurnCount++;
@@ -271,6 +288,9 @@ const BATTLE = (() => {
   }
 
   function startUnitTurn(unit) {
+    pendingCell = null;
+    hoveredUnit = null;
+    if (unit.isPlayer) INPUT.clearClicks();
     // Tick statuses BEFORE acting
     tickStatusEffects(unit);
     if (unit.dead) { advanceCT(); return; }
@@ -290,29 +310,25 @@ const BATTLE = (() => {
       }
     }
 
+    currentUnitIdx = units.indexOf(unit);
     // Vareth choice at start of battle9 (first enemy turn after battle starts)
     if (varethChoiceAct && !varethChoiceDone && !unit.isPlayer) {
       varethChoiceDone = true;
       varethChoiceAct  = false;
-      currentUnitIdx   = units.indexOf(unit);
       phase = 'vChoice';
-      UI.startDialogue(DATA.STORY.act9TheronChoice, (choiceId, choiceVal) => {
-        handleVarethChoice(choiceVal, unit);
-      });
-      // Register choice callback
-      window._GAME_choiceCallback = (cid, cv) => {
-        if (cid === 'varethChoice') {
-          handleVarethChoice(cv, unit);
-        }
-      };
+      buildTurnQueue();
+      let choiceValue = 0;
+      UI.startDialogue(DATA.STORY.act9TheronChoice, () => handleVarethChoice(choiceValue));
+      UI.onChoice((id, value) => { if (id === 'varethChoice') choiceValue = value; });
       return;
     }
 
-    currentUnitIdx = units.indexOf(unit);
     unit.hasActedThisRound = false;
 
     if (unit.isPlayer) {
       phase = 'playerMenu';
+      skillPage = 0;
+      selectedItemKey = null;
       pendingMove      = null;
       selectedSkillKey = null;
       moveHighlight    = [];
@@ -324,9 +340,10 @@ const BATTLE = (() => {
       phase = 'enemyTurn';
       aiDelay = 380;
     }
+    buildTurnQueue();
   }
 
-  function handleVarethChoice(choiceVal, unit) {
+  function handleVarethChoice(choiceVal) {
     const theron = units.find(u => u.name === 'Theron' && u.isPlayer);
     if (choiceVal === 1) {
       // Accept Vareth's power
@@ -353,7 +370,6 @@ const BATTLE = (() => {
         phase = 'init'; advanceCT();
       });
     }
-    window._GAME_choiceCallback = null;
   }
 
   // ── Status effect ticking ────────────────────────────────────
@@ -400,23 +416,31 @@ const BATTLE = (() => {
       if (keep) newSE.push(e);
     }
     unit.statusEffects = newSE;
-    // Tick buffs
-    unit.buffs = unit.buffs.filter(b => { b.turnsLeft--; return b.turnsLeft > 0; });
+    tickBuffs(unit);
     if (unit.hp <= 0) unit.dead = true;
+  }
+
+  function tickBuffs(unit) {
+    unit.buffs = unit.buffs.filter(b => { b.turnsLeft--; return b.turnsLeft > 0; });
   }
 
   // ── Battle-over check ────────────────────────────────────────
   function checkBattleOver() {
+    if (phase === 'victory' || phase === 'defeat') return true;
     const playerAlive = units.filter(u => u.isPlayer && !u.dead);
     const enemyAlive  = units.filter(u => !u.isPlayer && !u.dead);
     if (playerAlive.length === 0) {
       phase = 'defeat';
+      clearQuickSave();
+      INPUT.clearClicks();
       return true;
     }
     if (enemyAlive.length === 0) {
       phase = 'victory';
+      clearQuickSave();
+      INPUT.clearClicks();
       // Collect drops + gold from defeated enemies
-      battleDrops = [];
+      battleDrops = DATA.rollDrops(encounterDrops);
       battleStats.goldEarned = 0;
       for (const u of units) {
         if (!u.isPlayer && u.dead && u.templateKey) {
@@ -445,6 +469,12 @@ const BATTLE = (() => {
 
   // ── Update ───────────────────────────────────────────────────
   function update(dt) {
+    if (phase === 'defeat') {
+      if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ') || INPUT.consumeClick()) {
+        if (onBattleEnd) onBattleEnd('defeat', null, false, null, null, battleStats);
+      }
+      return;
+    }
     // Hit-stop: briefly freeze the sim for impact. Flash/shake keep ticking
     // (updated below) so the frozen frame still reads as a deliberate punch.
     if (hitStopTimer > 0) {
@@ -462,29 +492,31 @@ const BATTLE = (() => {
     dynamicTerrainTick += dt;
 
     // Weather effects
-    if (weather === 'storm') {
+    if (weather === 'storm' && phase !== 'defeat' && phase !== 'victory') {
       weatherTimer += dt;
       // Random lightning strike every 8-12 seconds
       if (weatherTimer > 8000 + Math.random() * 4000) {
         weatherTimer = 0;
         doLightningStrike();
+        checkBattleOver();
       }
     }
     // Save weather for draw function
     currentWeather = weather;
 
-    // Quick-save (F5) and Quick-load (F9)
-    if (INPUT.wasPressed('F5')) {
-      quickSave();
-      UI.showNotif('Battle Saved!', '#88aaff', 2000);
-    }
-    if (INPUT.wasPressed('F9')) {
-      quickLoad();
+    if (!INPUT.isTouch() && phase !== 'victory' && phase !== 'defeat') {
+      if (INPUT.wasPressed('F5')) quickSave();
+      if (INPUT.wasPressed('F9')) quickLoad();
     }
 
-    // Update tooltip from mouse position
-    const mp = INPUT.getMousePos();
-    updateTooltip(mp.x, mp.y);
+    if (INPUT.isTouch()) {
+      const point = INPUT.consumeLongPress();
+      if (point) updateTooltip(point.x, point.y);
+      else if (INPUT.peekClick()) hoveredUnit = null;
+    } else {
+      const point = INPUT.getMousePos();
+      if (point) updateTooltip(point.x, point.y); else hoveredUnit = null;
+    }
 
     // Floating texts
     floatingTexts = floatingTexts.filter(ft => {
@@ -499,12 +531,6 @@ const BATTLE = (() => {
     UI.updateShake();
     UI.updateBattleQuote(dt);  // Update battle banter quotes
 
-    if (phase === 'defeat') {
-      if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ')) {
-        if (onBattleEnd) onBattleEnd('defeat', null, false);
-      }
-      return;
-    }
     if (phase === 'victory') return;
     if (UI.isDialogueActive()) return;
     if (phase === 'vChoice') return;
@@ -522,11 +548,17 @@ const BATTLE = (() => {
 
   // ── Player input handling ────────────────────────────────────
   function handlePlayerInput() {
-    const click = INPUT.consumeClick();
-    if (!click) return;
-
     const cu = currentUnit();
     if (!cu || cu.dead) { endPlayerTurn(); return; }
+    if (INPUT.wasPressed('Escape') && phase !== 'playerMenu') { cancelTargeting(); return; }
+    if (INPUT.wasPressed('End')) { endPlayerTurn(); return; }
+    if (pendingCell && INPUT.didAdvance()) {
+      const { col, row } = pendingCell;
+      selectCell(cu, col, row);
+      return;
+    }
+    const click = INPUT.consumeClick();
+    if (!click) return;
 
     // Right panel
     if (click.x >= PANEL_X) {
@@ -536,35 +568,51 @@ const BATTLE = (() => {
 
     // Grid click
     const gx = click.x - GRID_X, gy = click.y - GRID_Y;
-    if (gx < 0 || gy < 0) return;
     const col = Math.floor(gx / CELL), row = Math.floor(gy / CELL);
-    if (col < 0 || col >= GRID_COLS || row < 0 || row >= GRID_ROWS) return;
+    if (col < 0 || col >= GRID_COLS || row < 0 || row >= GRID_ROWS) {
+      pendingCell = null;
+      return;
+    }
+    selectCell(cu, col, row);
+  }
+
+  function selectCell(cu, col, row) {
+    const cells = phase === 'playerMove' ? moveHighlight : targetHighlight;
+    const cell = cells.find(c => c.col === col && c.row === row);
+    if (!cell) { pendingCell = null; return; }
+    if (INPUT.isTouch() && (pendingCell?.col !== col || pendingCell?.row !== row)) {
+      pendingCell = { col, row };
+      return;
+    }
+    pendingCell = null;
 
     if (phase === 'playerMove') {
-      if (moveHighlight.some(c => c.col === col && c.row === row)) {
-        if (col !== cu.col) cu.facing = col > cu.col ? 'R' : 'L';  // face movement dir
-        cu.col = col; cu.row = row;
-        moveHighlight = [];
-        pendingMove   = { col, row };
-        phase         = 'playerMenu';
-      }
+      if (col !== cu.col) cu.facing = col > cu.col ? 'R' : 'L';
+      cu.col = col; cu.row = row;
+      moveHighlight = [];
+      pendingMove = { col, row };
+      phase = 'playerMenu';
     } else if (phase === 'playerTarget') {
-      if (targetHighlight.some(c => c.col === col && c.row === row)) {
-        executeSkill(cu, selectedSkillKey, col, row);
-      }
-    } else if (phase === 'itemTarget') {
-      const t = targetHighlight.find(c => c.col === col && c.row === row);
-      if (t && t.unit) {
-        if (useConsumable(cu, selectedItemKey, t.unit)) {
-          phase = 'animating';
-          setTimeout(() => {
-            phase = 'playerMenu';
-            targetHighlight = [];
-            selectedItemKey = null;
-          }, 400);
-        }
-      }
+      executeSkill(cu, selectedSkillKey, col, row);
+    } else if (phase === 'itemTarget' && cell.unit && useConsumable(cu, selectedItemKey, cell.unit)) {
+      if (checkBattleOver()) return;
+      phase = 'animating';
+      setTimeout(cancelTargeting, 400);
     }
+  }
+
+  function cancelTargeting() {
+    phase = 'playerMenu';
+    pendingCell = null;
+    moveHighlight = [];
+    targetHighlight = [];
+    selectedSkillKey = null;
+    selectedItemKey = null;
+  }
+
+  function visibleSkills(unit) {
+    const start = skillPage * SKILLS_PER_PAGE;
+    return (unit.skills || []).slice(start, start + SKILLS_PER_PAGE);
   }
 
   function handlePanelClick(click, cu) {
@@ -583,17 +631,15 @@ const BATTLE = (() => {
     // Momentum boost −/+ (fixed strip near panel bottom; playerMenu/playerTarget)
     if (cu.isPlayer && (phase === 'playerMenu' || phase === 'playerTarget')) {
       const ctrlY = MOM_Y + 30;
-      if (my >= ctrlY && my <= ctrlY + MOM_BTN_H) {
-        const minusX = PANEL_X + 8, plusX = PANEL_X + PANEL_W - 8 - MOM_BTN_W;
-        const maxBoost = Math.min(3, cu.momentum || 0);
-        if (click.x >= minusX && click.x <= minusX + MOM_BTN_W) {
-          if (pendingBoost > 0) { pendingBoost--; if (typeof AUDIO!=='undefined') AUDIO.sfx.menuSelect(); }
-          return;
-        }
-        if (click.x >= plusX && click.x <= plusX + MOM_BTN_W) {
-          if (pendingBoost < maxBoost) { pendingBoost++; if (typeof AUDIO!=='undefined') AUDIO.sfx.menuSelect(); }
-          return;
-        }
+      const minusX = PANEL_X + 8, plusX = PANEL_X + PANEL_W - 8 - MOM_BTN_W;
+      const maxBoost = Math.min(3, cu.momentum || 0);
+      if (UI.hit(click, minusX, ctrlY, MOM_BTN_W, MOM_BTN_H)) {
+        if (pendingBoost > 0) { pendingBoost--; AUDIO.sfx.menuSelect(); }
+        return;
+      }
+      if (UI.hit(click, plusX, ctrlY, MOM_BTN_W, MOM_BTN_H)) {
+        if (pendingBoost < maxBoost) { pendingBoost++; AUDIO.sfx.menuSelect(); }
+        return;
       }
     }
 
@@ -628,11 +674,19 @@ const BATTLE = (() => {
       }
       y += 26;
 
-      // ABILITIES header: h=18
+      // Abilities header and page controls.
+      const pages = Math.ceil((cu.skills || []).length / SKILLS_PER_PAGE);
+      if (pages > 1 && my >= y - 2 && my < y + 18) {
+        if (click.x >= PANEL_X + PANEL_W - 86) {
+          const delta = click.x < PANEL_X + PANEL_W - 45 ? -1 : 1;
+          skillPage = Math.max(0, Math.min(pages - 1, skillPage + delta));
+        }
+        return;
+      }
       y += 18;
 
       // Skill buttons: each h=40, spaced 44px
-      const skills = cu.skills || [];
+      const skills = visibleSkills(cu);
       const skillsStartY = y;
       for (let i = 0; i < skills.length; i++) {
         const sy = skillsStartY + i * 44;
@@ -642,6 +696,7 @@ const BATTLE = (() => {
           if (!sk) return;
           if (cu.mp < sk.mp) { UI.showNotif('Not enough MP!', '#ff4444', 1500); return; }
           if (typeof AUDIO !== 'undefined') AUDIO.sfx.menuSelect();
+          pendingCell = null;
           selectedSkillKey = skKey;
           targetHighlight  = getTargetRange(cu, sk);
           phase = 'playerTarget';
@@ -661,14 +716,14 @@ const BATTLE = (() => {
       if (phase === 'playerTarget') {
         const cancelY = waitY + 32;
         if (my >= cancelY && my <= cancelY+26) {
-          phase = 'playerMenu'; targetHighlight = []; selectedSkillKey = null;
+          cancelTargeting();
         }
       }
     } else if (phase === 'playerMove') {
       // CANCEL: ACTION_Y+34, h=24
       const cancelY = ACTION_Y + 34;
       if (my >= cancelY && my <= cancelY+24) {
-        phase = 'playerMenu'; moveHighlight = []; selectedSkillKey = null;
+        cancelTargeting();
       }
     } else if (phase === 'playerItems' || phase === 'itemTarget') {
       let y = ACTION_Y + 16; // past ITEMS label
@@ -680,6 +735,7 @@ const BATTLE = (() => {
           const item = DATA.CONSUMABLES[itemKey];
           if (!item) return;
           if (typeof AUDIO !== 'undefined') AUDIO.sfx.menuSelect();
+          pendingCell = null;
           selectedItemKey = itemKey;
           targetHighlight = getItemTargetRange(cu, itemKey);
           phase = 'itemTarget';
@@ -689,7 +745,7 @@ const BATTLE = (() => {
       // CANCEL button
       const cancelY = y + itemKeys.length * 34 + 8;
       if (my >= cancelY && my <= cancelY+24) {
-        phase = 'playerMenu'; targetHighlight = []; selectedItemKey = null;
+        cancelTargeting();
       }
     }
   }
@@ -698,6 +754,7 @@ const BATTLE = (() => {
     moveHighlight    = [];
     targetHighlight  = [];
     pendingMove      = null;
+    pendingCell      = null;
     battleStats.turnsTaken++;
     selectedSkillKey = null;
     selectedItemKey  = null;
@@ -746,19 +803,20 @@ const BATTLE = (() => {
     if (item.healHp && target) {
       const amt = Math.min(item.healHp, target.maxHp - target.hp);
       target.hp += amt;
-      spawnFloatingText(target.col, target.row, `+${amt} HP`, '#44ff88');
+      addFloat(target, `+${amt} HP`, '#44ff88');
       UI.spawnParticles(target.col * CELL + GRID_X + CELL/2, target.row * CELL + GRID_Y + CELL/2, 'heal', 8);
       if (typeof AUDIO !== 'undefined') AUDIO.sfx.heal();
     }
     if (item.healMp && target) {
       const amt = Math.min(item.healMp, target.maxMp - target.mp);
       target.mp += amt;
-      spawnFloatingText(target.col, target.row, `+${amt} MP`, '#4488ff');
+      addFloat(target, `+${amt} MP`, '#4488ff');
     }
     if (item.reviveHp && target && target.dead) {
       target.dead = false;
       target.hp = Math.floor(target.maxHp * item.reviveHp);
-      spawnFloatingText(target.col, target.row, 'REVIVED!', '#ffdd44');
+      buildTurnQueue();
+      addFloat(target, 'REVIVED!', '#ffdd44');
       UI.spawnParticles(target.col * CELL + GRID_X + CELL/2, target.row * CELL + GRID_Y + CELL/2, 'holy', 10);
       if (typeof AUDIO !== 'undefined') AUDIO.sfx.heal();
     }
@@ -767,7 +825,7 @@ const BATTLE = (() => {
       if (target.statusEffects) {
         target.statusEffects = target.statusEffects.filter(se => se.type !== item.cure);
       }
-      spawnFloatingText(target.col, target.row, `Cured!`, '#88ff88');
+      addFloat(target, `Cured!`, '#88ff88');
     }
 
     // Award skill XP for using item
@@ -940,14 +998,13 @@ const BATTLE = (() => {
     const boost = caster.isPlayer ? Math.min(pendingBoost, caster.momentum || 0) : 0;
     if (boost > 0) {
       caster.momentum -= boost;
+      AUDIO.sfx.momentum(boost);
       addFloat(caster, `BOOST ×${boost + 1}`, '#ffdd55');
       UI.screenShake(2 + boost, 3);
     }
     pendingBoost = 0;
     const boostMult  = 1 + 0.5 * boost;
-    // Skills carry a per-cast breakPower (base 1) so weakness hits deplete
-    // more guard when boosted. Cloned so we never mutate the shared def.
-    const boostedSk  = boost > 0 ? Object.assign({}, sk, { breakPower: 1 + boost }) : sk;
+
 
     const tBonus = terrainAtkBonus(caster.col, caster.row);
 
@@ -997,14 +1054,14 @@ const BATTLE = (() => {
               }
             }
           }
-          applyHit(caster, target, dmg, boostedSk, 'physical');
+          applyHit(caster, target, dmg, sk, 'physical', boost);
           // Blade Storm: hit ALL adjacent
           if (skKey === 'bladeStorm') {
             for (const u of units) {
               if (!u.dead && !u.isPlayer && u !== target) {
                 if (Math.abs(u.col-caster.col)<=1 && Math.abs(u.row-caster.row)<=1) {
                   const dmg2 = calcPhysDmg(caster, u, mult, tBonus);
-                  applyHit(caster, u, dmg2, boostedSk, 'physical');
+                  applyHit(caster, u, dmg2, sk, 'physical', boost);
                 }
               }
             }
@@ -1018,7 +1075,7 @@ const BATTLE = (() => {
             if (!u.dead && u.isPlayer !== caster.isPlayer) {
               if (Math.abs(u.col-targetCol)<=1 && Math.abs(u.row-targetRow)<=1) {
                 const dmg = calcMagDmg(caster, u, sk.mult * boostMult, tBonus);
-                applyHit(caster, u, dmg, boostedSk, 'magic');
+                applyHit(caster, u, dmg, sk, 'magic', boost);
               }
             }
           }
@@ -1027,7 +1084,7 @@ const BATTLE = (() => {
           for (const u of units) {
             if (!u.dead && u.isPlayer !== caster.isPlayer) {
               const dmg = calcMagDmg(caster, u, sk.mult * boostMult, tBonus);
-              applyHit(caster, u, dmg, boostedSk, 'magic');
+              applyHit(caster, u, dmg, sk, 'magic', boost);
             }
           }
           // Recoil
@@ -1058,7 +1115,7 @@ const BATTLE = (() => {
             let dmgMult = sk.mult * boostMult;
             if (sk.vsCorrupted && !target.isPlayer) dmgMult *= 1.4;
             const dmg = calcMagDmg(caster, target, dmgMult, tBonus);
-            applyHit(caster, target, dmg, boostedSk, 'magic');
+            applyHit(caster, target, dmg, sk, 'magic', boost);
           }
         }
         break;
@@ -1107,6 +1164,7 @@ const BATTLE = (() => {
         if (dead) {
           dead.dead = false;
           dead.hp   = Math.floor(dead.maxHp * sk.revivePercent);
+          buildTurnQueue();
           addFloatXY(GRID_X+dead.col*CELL+CELL/2, GRID_Y+dead.row*CELL+CELL/2-20, 'REVIVED!', '#ffffff');
           UI.spawnParticles(GRID_X+dead.col*CELL+CELL/2, GRID_Y+dead.row*CELL+CELL/2, 'heal', 14);
           addBattleLog(`${caster.name} revived ${dead.name}!`, 'heal');
@@ -1125,6 +1183,7 @@ const BATTLE = (() => {
             revivedCount++;
           }
         }
+        if (revivedCount) buildTurnQueue();
         for (const u of units) {
           if (!u.dead && u.isPlayer === caster.isPlayer) {
             u.hp = Math.floor(u.maxHp * sk.healLivingPct);
@@ -1169,8 +1228,12 @@ const BATTLE = (() => {
       if (boss) {
         boss.hp = 1;
         phase = 'victory';
+        clearQuickSave();
+        INPUT.clearClicks();
         setTimeout(() => {
-          if (onBattleEnd) onBattleEnd('victory', units.filter(u => u.isPlayer), varethPowerAccepted);
+          battleStats.duration = Math.floor((Date.now() - battleStats.startTime) / 1000);
+          if (onBattleEnd) onBattleEnd('victory', units.filter(u => u.isPlayer), varethPowerAccepted,
+            battleInventory, battleDrops, battleStats);
         }, 1200);
         return;
       }
@@ -1374,13 +1437,13 @@ const BATTLE = (() => {
     hardcore:  { dmgMult: 1.20 },
   };
 
-  function calcPhysDmg(caster, target, mult, terrainMult, isRanged) {
+  function calcPhysDmg(caster, target, mult, terrainMult, isRanged, roll = Math.random()) {
     const atkStat = getBuffedStat(caster, 'atk');
     const defStat = getBuffedStat(target, 'def');
     // Terrain / physical resist
     const physResist = target.physResist || 0;
     const base = Math.max(1, atkStat * mult * (1 + terrainMult) - defStat * 0.5);
-    const rand = 0.88 + Math.random() * 0.24;
+    const rand = 0.88 + roll * 0.24;
     let dmg = Math.max(1, Math.floor(base * rand * (1 - physResist)));
     // Fog weather: melee attacks get +10% damage (crit bonus)
     if (weather === 'fog' && !isRanged) {
@@ -1394,12 +1457,12 @@ const BATTLE = (() => {
     return dmg;
   }
 
-  function calcMagDmg(caster, target, mult, terrainMult) {
+  function calcMagDmg(caster, target, mult, terrainMult, roll = Math.random()) {
     if (typeof mult !== 'number') mult = 1;
     const magStat = getBuffedStat(caster, 'mag');
     const defStat = getBuffedStat(target, 'def') * 0.3;
     const base = Math.max(1, magStat * mult * (1 + terrainMult) - defStat);
-    const rand = 0.88 + Math.random() * 0.24;
+    const rand = 0.88 + roll * 0.24;
     let dmg = Math.max(1, Math.floor(base * rand));
     // Apply difficulty modifier for player targets
     if (target.isPlayer && !caster.isPlayer) {
@@ -1436,80 +1499,85 @@ const BATTLE = (() => {
   function triggerStagger(target) {
     target.staggered = true;
     target.staggerSkipPending = true;  // consumed on its next turn
+    buildTurnQueue();
     addFloat(target, 'BREAK!', '#ff5566');
     flashBang('#ff88aa', 0.4);
     UI.screenShake(6, 5);
     hitStop(90);
-    if (typeof AUDIO !== 'undefined' && AUDIO.sfx && AUDIO.sfx.hit) AUDIO.sfx.hit();
+    if (typeof AUDIO !== 'undefined') AUDIO.sfx.break();
     addBattleLog(`${target.name} was BROKEN!`, 'status');
   }
 
-  function applyHit(caster, target, dmg, sk, dmgType) {
-    // Evasion check
-    const evasionChance = terrainEvasion(target.col, target.row)
-      + (target.evasionBonus || 0)
-      + (target.statusEffects.find(e=>e.type==='evasion') ? (target.statusEffects.find(e=>e.type==='evasion').val||40) : 0)
-      + (nightBonus && !target.isPlayer ? 10 : 0)
-      + Math.min(3, DATA.adjacentAllies(target, units)) * 3; // Support Bond: +3% evade per adjacent ally
-    if (Math.random() * 100 < evasionChance) {
+  function computeHitMods(caster, target, sk, boost = 0, dmgType = sk?.type) {
+    const positional = (dmgType === 'physical' || dmgType === 'hybrid') && caster?.col != null;
+    const back = positional ? DATA.backAttackMult(caster, target) : 1;
+    const flank = positional && DATA.isFlanked(caster, target, units);
+    const counter = sk ? DATA.counterMult(sk, target) : 1;
+    const breakPower = (boost ? 1 + boost : (sk?.breakPower || 1)) + Number(flank);
+    const guardLoss = counter > 1 && !target.isPlayer && target.templateKey && target.guardMax > 0 &&
+      !target.staggered ? Math.min(target.guard, breakPower) : 0;
+    const kael = units.find(u => u.name === 'Kael' && u.isPlayer && !u.dead && u.isGuarding);
+    const guard = kael && target.isPlayer && target !== kael &&
+      Math.abs(kael.col - target.col) + Math.abs(kael.row - target.row) <= 1 ? kael : null;
+    return {
+      positional, back, flank, counter, breakPower, guardLoss, guard,
+      stagger: target.staggered ? 1.5 : 1,
+      shield: target.shieldActive ? 1 - (target.shieldPct || 0.5) : 1,
+      frozen: target.statusEffects.some(e => e.type === 'freeze') ? 1.2 : 1,
+    };
+  }
+
+  function modifiedDamage(dmg, mods) {
+    if (dmg <= 0) return dmg;
+    dmg = Math.floor(dmg * mods.stagger);
+    dmg = Math.floor(dmg * mods.back);
+    if (mods.flank) dmg = Math.floor(dmg * 1.2);
+    if (mods.counter > 1) return Math.floor(dmg * mods.counter);
+    if (mods.counter < 1) return Math.max(1, Math.floor(dmg * mods.counter));
+    return dmg;
+  }
+
+  function finalDamage(dmg, mods) {
+    const shielded = Math.floor(dmg * mods.shield);
+    const absorbed = mods.guard ? Math.floor(shielded * 0.5) : 0;
+    return { absorbed, damage: Math.floor((shielded - absorbed) * mods.frozen) };
+  }
+
+  function hitEvasion(target) {
+    const status = target.statusEffects.find(e => e.type === 'evasion');
+    return terrainEvasion(target.col, target.row) + (target.evasionBonus || 0)
+      + (status ? status.val || 40 : 0) + (nightBonus && !target.isPlayer ? 10 : 0)
+      + Math.min(3, DATA.adjacentAllies(target, units)) * 3;
+  }
+
+  function applyHit(caster, target, dmg, sk, dmgType, boost = 0) {
+    if (Math.random() * 100 < hitEvasion(target)) {
       addFloat(target, 'MISS', '#999999');
       return;
     }
 
-    // ── Stagger bonus: a broken target takes +50% until it recovers ──
-    // Applied on hits landed while already staggered (not the breaking hit).
-    if (dmg > 0 && target.staggered) dmg = Math.floor(dmg * 1.5);
-
-    // ── Positioning (Phase 1b): facing/back-attacks + flanking ──
-    // Only for melee-oriented attacks (physical/hybrid) with real positions.
-    let flankBreakBonus = 0;
-    if (dmg > 0 && (dmgType === 'physical' || dmgType === 'hybrid') && caster && caster.col != null) {
-      // Caster turns to face its target.
-      if (caster.col !== target.col) caster.facing = caster.col < target.col ? 'R' : 'L';
-      const back = DATA.backAttackMult(caster, target);
-      if (back > 1) { dmg = Math.floor(dmg * back); addFloat(target, 'BACK!', '#ff9944'); }
-      if (DATA.isFlanked(caster, target, units)) {
-        dmg = Math.floor(dmg * 1.20);
-        flankBreakBonus = 1;                      // flanking helps break guard
-        addFloat(target, 'FLANK!', '#ffbb33');
-      }
-    }
-
-    // ── Counter Web: weapon/element advantage vs weakness/resistance ──
-    // Only applies to damaging attacks with a weapon/element tag.
-    if (dmg > 0 && sk && (sk.weaponType || sk.element)) {
-      const cm = DATA.counterMult(sk, target);
-      if (cm > 1) {
-        dmg = Math.floor(dmg * cm);
+    const mods = computeHitMods(caster, target, sk, boost, dmgType);
+    if (dmg > 0) {
+      if (mods.positional && caster.col !== target.col) caster.facing = caster.col < target.col ? 'R' : 'L';
+      if (mods.back > 1) addFloat(target, 'BACK!', '#ff9944');
+      if (mods.flank) addFloat(target, 'FLANK!', '#ffbb33');
+      if (mods.counter > 1) {
         addFloat(target, 'WEAK!', '#ffcc33');
-        onWeaknessHit(caster, target, sk, (sk.breakPower || 1) + flankBreakBonus);
-      } else if (cm < 1) {
-        dmg = Math.max(1, Math.floor(dmg * cm));
+        onWeaknessHit(caster, target, sk, mods.breakPower);
+      } else if (mods.counter < 1) {
         addFloat(target, 'RESIST', '#88aacc');
       }
     }
-
-    // Shield
+    const result = finalDamage(modifiedDamage(dmg, mods), mods);
     if (target.shieldActive) {
-      dmg = Math.floor(dmg * (1 - (target.shieldPct || 0.5)));
       target.shieldActive = false;
       addFloat(target, 'SHIELD!', '#4488ff');
     }
-
-    // Royal Guard: Kael absorbs for adjacent ally
-    const kael = units.find(u => u.name === 'Kael' && u.isPlayer && !u.dead && u.isGuarding);
-    if (kael && target.isPlayer && target !== kael) {
-      const dist = Math.abs(kael.col-target.col) + Math.abs(kael.row-target.row);
-      if (dist <= 1) {
-        const absorbed = Math.floor(dmg * 0.5);
-        dmg -= absorbed;
-        applyRawDamage(kael, absorbed);
-        addFloat(kael, `-${absorbed} (guard)`, '#4488ff');
-      }
+    if (mods.guard) {
+      applyRawDamage(mods.guard, result.absorbed);
+      addFloat(mods.guard, `-${result.absorbed} (guard)`, '#4488ff');
     }
-
-    // Frozen units take 20% more damage
-    if (target.statusEffects.find(e=>e.type==='freeze')) dmg = Math.floor(dmg * 1.2);
+    dmg = result.damage;
 
     applyRawDamage(target, dmg);
 
@@ -1609,7 +1677,10 @@ const BATTLE = (() => {
 
   function applyRawDamage(unit, dmg) {
     unit.hp = Math.max(0, unit.hp - dmg);
-    if (unit.hp <= 0) unit.dead = true;
+    if (unit.hp <= 0 && !unit.dead) {
+      unit.dead = true;
+      buildTurnQueue();
+    }
   }
 
   // ── Latent Power (Phase 1e) ──────────────────────────────────
@@ -1619,7 +1690,7 @@ const BATTLE = (() => {
     unit.latent = Math.min(LATENT_MAX, was + amt);
     if (was < LATENT_MAX && unit.latent >= LATENT_MAX) {
       addFloat(unit, 'LATENT READY!', '#ffee66');
-      if (typeof AUDIO !== 'undefined' && AUDIO.sfx && AUDIO.sfx.levelUp) AUDIO.sfx.levelUp();
+      if (typeof AUDIO !== 'undefined') AUDIO.sfx.latentReady();
     }
   }
 
@@ -1677,6 +1748,7 @@ const BATTLE = (() => {
         else if (u.isPlayer) { u.hp=u.maxHp; addFloat(u,'+FULL','#66ff99'); }
         if (u.isPlayer) UI.spawnParticles(GRID_X+u.col*CELL+CELL/2, GRID_Y+u.row*CELL+CELL/2, 'heal', 10);
       }
+      if (revived) buildTurnQueue();
       addBattleLog(`${name} calls Dawn's Grace! (revived ${revived})`, 'heal');
     }
 
@@ -1691,6 +1763,7 @@ const BATTLE = (() => {
       s.hp   = s.maxHp;
       addFloat(s, 'REBORN!', '#cc44ff');
     }
+    if (shards.length) buildTurnQueue();
     addFloatXY(GRID_X + boss.col*CELL + CELL/2, GRID_Y + boss.row*CELL - 20, 'VOID SHARDS REBORN!', '#cc44ff');
     flashBang('#440066', 0.5);
   }
@@ -1868,6 +1941,7 @@ const BATTLE = (() => {
   }
 
   function endEnemyTurn() {
+    if (phase === 'victory' || phase === 'defeat') return;
     phase   = 'init';
     aiDelay = 0;
     battleStats.turnsTaken++;
@@ -1875,55 +1949,88 @@ const BATTLE = (() => {
   }
 
   // ── Quick-save / Quick-load (Single slot) ────────────────────
+  function clearQuickSave() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(QUICK_SAVE_KEY));
+      if (saved?.battleId === battleId) {
+        localStorage.removeItem(QUICK_SAVE_KEY);
+        clearedQuickSaveId = battleId;
+      }
+    } catch (e) { /* Quick saves are optional. */ }
+  }
+
   function quickSave() {
+    if (!(phase.startsWith('player') || phase === 'itemTarget' || phase === 'enemyTurn')) {
+      UI.showNotif('Quick-save unavailable during this action.', '#ff6644', 2000);
+      return;
+    }
     const saveData = {
-      units: units.map(u => ({
-        ...u,
-        // Deep clone objects to avoid reference issues
-        buffs: [...(u.buffs || [])],
-        statusEffects: [...(u.statusEffects || [])],
-        skills: [...(u.skills || [])],
-      })),
-      battleInventory: {...battleInventory},
-      battleStats: {...battleStats, startTime: Date.now()}, // Reset timer for duration calc
-      phase,
-      currentUnitIdx,
-      difficulty,
-      battleDrops: [...battleDrops],
-      battleLog: [...battleLog],
-      savedAt: Date.now(),
+      battleId,
+      units,
+      reinforcement: units._theronReinforceScheduled ? units._theronReinforceUnit : null,
+      battleInventory, battleStats, phase, currentUnitIdx, difficulty, battleLog,
+      pendingMove, pendingBoost, battleTurnCount, globalTurn,
+      varethChoiceAct, varethChoiceDone, varethPowerAccepted, theronBerseked,
+      revive50Triggered, weatherTimer, dynamicTerrainTick,
     };
-    localStorage.setItem('shattered_crown_battle_save', JSON.stringify(saveData));
+    try {
+      localStorage.setItem(QUICK_SAVE_KEY, JSON.stringify(saveData));
+      clearedQuickSaveId = null;
+      UI.showNotif('Battle Saved!', '#88aaff', 2000);
+    } catch (e) {
+      UI.showNotif('Could not quick-save.', '#ff6644', 2000);
+    }
   }
 
   function quickLoad() {
-    const saveData = localStorage.getItem('shattered_crown_battle_save');
-    if (!saveData) {
-      UI.showNotif('No quick-save found!', '#ff6644', 2000);
+    if (phase === 'animating' || phase === 'vChoice' || UI.isDialogueActive()) {
+      UI.showNotif('Quick-load unavailable during this action.', '#ff6644', 2000);
       return;
     }
     try {
-      const data = JSON.parse(saveData);
-      // Restore battle state
-      units = data.units || [];
-      battleInventory = data.battleInventory || {};
-      battleStats = data.battleStats || {};
-      phase = data.phase || 'init';
-      currentUnitIdx = data.currentUnitIdx || 0;
-      difficulty = data.difficulty || 'normal';
-      battleDrops = data.battleDrops || [];
-      battleLog = data.battleLog || [];
-      // Restore floating texts and other arrays
+      const data = JSON.parse(localStorage.getItem(QUICK_SAVE_KEY));
+      if ((data && data.battleId !== battleId) || (!data && clearedQuickSaveId && clearedQuickSaveId !== battleId)) {
+        UI.showNotif('Quick-save belongs to another battle.', '#ff6644', 2000);
+        return;
+      }
+      if (!data) {
+        UI.showNotif('No quick-save found!', '#ff6644', 2000);
+        return;
+      }
+      const active = data.units?.[data.currentUnitIdx];
+      if (!active || active.dead || !data.battleStats) throw new Error('Invalid battle snapshot');
+
+      units = data.units;
+      units._theronReinforceScheduled = !!data.reinforcement;
+      units._theronReinforceUnit = data.reinforcement;
+      battleInventory = data.battleInventory;
+      battleStats = data.battleStats;
+      battleLog = data.battleLog;
+      currentUnitIdx = data.currentUnitIdx;
+      difficulty = data.difficulty;
+      battleTurnCount = data.battleTurnCount;
+      globalTurn = data.globalTurn;
+      varethChoiceAct = data.varethChoiceAct;
+      varethChoiceDone = data.varethChoiceDone;
+      varethPowerAccepted = data.varethPowerAccepted;
+      theronBerseked = data.theronBerseked;
+      revive50Triggered = data.revive50Triggered;
+      weatherTimer = data.weatherTimer;
+      dynamicTerrainTick = data.dynamicTerrainTick;
       floatingTexts = [];
-      selectedSkillKey = null;
-      selectedItemKey = null;
-      moveHighlight = [];
-      targetHighlight = [];
-      pendingMove = null;
+      hoveredUnit = null;
+      UI.clearProjectiles();
+      cancelTargeting();
+      pendingMove = data.pendingMove;
+      pendingBoost = data.pendingBoost;
+      skillPage = 0;
+      aiDelay = 380;
+      if (!active.isPlayer) phase = 'enemyTurn';
+      buildTurnQueue();
+      INPUT.clearClicks();
       UI.showNotif('Battle Loaded!', '#88ff88', 2000);
     } catch (e) {
-      console.error('Failed to load quick-save:', e);
-      UI.showNotif('Failed to load save!', '#ff6644', 2000);
+      UI.showNotif('Failed to load quick-save.', '#ff6644', 2000);
     }
   }
 
@@ -1977,6 +2084,7 @@ const BATTLE = (() => {
     drawGrid();
     drawTerrainHighlights();
     drawHighlights();
+    drawPendingCell();
     drawUnits();
     drawWeather();
     drawGrade();          // cinematic color grade + vignette over the diorama
@@ -1984,6 +2092,7 @@ const BATTLE = (() => {
     UI.drawParticles();
     UI.drawProjectiles();
     drawPanel();
+    if (pendingCell) drawForecast();
     UI.drawBattleQuote();  // Draw battle banter quotes
 
     // Battle log (drawn outside shake transform)
@@ -2815,6 +2924,106 @@ const BATTLE = (() => {
   }
 
   // ── Right panel ──────────────────────────────────────────────
+  function drawPendingCell() {
+    if (!pendingCell) return;
+    const { col, row } = pendingCell;
+    ctx.save();
+    ctx.strokeStyle = '#ffe0a3';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(GRID_X + col * CELL + 3, GRID_Y + row * CELL + 3, CELL - 6, CELL - 6);
+    ctx.restore();
+  }
+
+  function forecastLines(caster) {
+    const { col, row } = pendingCell;
+    if (phase === 'playerMove') {
+      return ['Move', `Column ${col + 1} · Row ${row + 1}`, getTerrainAt(col, row)];
+    }
+    const item = phase === 'itemTarget' ? DATA.CONSUMABLES[selectedItemKey] : null;
+    const sk = item ? { name: item.name, type: item.offensive ? 'magic' : 'item', element: item.element }
+                    : DATA.SKILLS[selectedSkillKey];
+    if (!sk) return [];
+    const area = ['allEnemy', 'allPlayers', 'aoe3x3'].includes(sk.target);
+    let target = phase === 'itemTarget' ? targetHighlight.find(c => c.col === col && c.row === row)?.unit
+                                        : getUnitAt(col, row);
+    if (sk.target === 'allEnemy' || sk.target === 'allPlayers') {
+      target = units.find(u => !u.dead && u.isPlayer !== caster.isPlayer);
+    }
+
+    const lines = [sk.name, target ? target.name + (area ? ' · Area attack' : '') : 'Selected tile'];
+    const boost = item || sk.target === 'allPlayers' ? 0 : Math.min(pendingBoost, caster.momentum || 0);
+    const mult = 1 + 0.5 * boost;
+    if (item && !item.offensive) {
+      if (item.healHp) lines.push(`Restore up to ${item.healHp} HP`);
+      if (item.healMp) lines.push(`Restore up to ${item.healMp} MP`);
+      if (item.reviveHp) lines.push(`Revive with ${Math.round(item.reviveHp * 100)}% HP`);
+      if (item.cure) lines.push(`Cure ${item.cure}`);
+      return lines;
+    }
+    if (sk.type === 'heal') {
+      lines.push(`Heal up to ${Math.floor((sk.healBase + caster.mag) * mult)} HP`);
+      return lines;
+    }
+    if (!target || !['physical', 'magic', 'hybrid'].includes(sk.type)) return lines;
+
+    if (sk.requiresUnacted && target.hasActedThisRound) return [...lines, 'Target already acted'];
+    const terrain = terrainAtkBonus(caster.col, caster.row);
+    if (sk.type === 'hybrid') {
+      const raw = roll => calcPhysDmg(caster, target, sk.mult * mult, terrain, false, roll)
+        + calcMagDmg(caster, target, (sk.magMult || 1) * mult, terrain, roll);
+      return [...lines, `${raw(0)}–${raw(1 - Number.EPSILON)} damage`, 'Guard ±0'];
+    }
+
+    const mods = computeHitMods(caster, target, sk, boost);
+    const damage = roll => {
+      let raw;
+      if (item) raw = item.dmg || 20;
+      else if (sk.type === 'physical') {
+        raw = calcPhysDmg(caster, target, sk.mult * mult * (caster.doubleNextAtk ? 2 : 1), terrain, false, roll);
+      } else {
+        raw = calcMagDmg(caster, target, sk.mult * mult * (sk.vsCorrupted && !target.isPlayer ? 1.4 : 1), terrain, roll);
+      }
+      return finalDamage(modifiedDamage(raw, mods), mods).damage;
+    };
+    const min = damage(0), max = damage(1 - Number.EPSILON);
+    lines.push(`${min === max ? min : min + '–' + max} damage on hit`);
+    const tags = [];
+    if (mods.counter > 1) tags.push('Weak');
+    if (mods.counter < 1) tags.push('Resist');
+    if (mods.back > 1) tags.push('Back');
+    if (mods.flank) tags.push('Flank');
+    if (mods.stagger > 1) tags.push('Staggered');
+    if (mods.shield < 1) tags.push('Shield');
+    if (mods.frozen > 1) tags.push('Frozen');
+    if (tags.length) lines.push(tags.join(' · '));
+    const hit = Math.max(0, Math.min(100, 100 - hitEvasion(target)));
+    lines.push(`Guard ${mods.guardLoss ? '−' + mods.guardLoss : '±0'} · ${hit}% hit`);
+    return lines;
+  }
+
+  function drawForecast() {
+    const caster = currentUnit();
+    if (!caster) return;
+    const lines = forecastLines(caster);
+    const x = PANEL_X + 6, width = PANEL_W - 12;
+    ctx.save();
+    ctx.fillStyle = '#20142e';
+    roundRect2(x, 9, width, 160, 6); ctx.fill();
+    ctx.strokeStyle = '#b98bd8'; ctx.lineWidth = 1;
+    roundRect2(x, 9, width, 160, 6); ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = '#f3c987'; ctx.font = 'bold 16px Georgia';
+    ctx.fillText('FORECAST', x + 11, 20);
+    lines.forEach((line, index) => {
+      ctx.fillStyle = index === 0 ? '#fff1da' : '#e0c5ef';
+      ctx.font = index === 0 ? 'bold 20px Georgia' : '17px Georgia';
+      ctx.fillText(line, x + 11, 44 + index * 21, width - 22);
+    });
+    ctx.fillStyle = '#c5a7db'; ctx.font = '15px Georgia';
+    ctx.fillText('Tap again or press A', x + 11, 147);
+    ctx.restore();
+  }
+
   function drawPanel() {
     const px = PANEL_X, pw = PANEL_W;
     // Background with subtle gradient
@@ -2865,7 +3074,6 @@ const BATTLE = (() => {
     // Turn queue - moved higher to prevent overlap
     ctx.fillStyle='#776655'; ctx.font='10px Georgia';
     ctx.fillText('NEXT TURNS', px+5, y); y += 14;
-    buildTurnQueue();
     const qShow = Math.min(turnQueue.length, 6);
     for (let i=0;i<qShow;i++) {
       const qu = turnQueue[i];
@@ -2923,12 +3131,18 @@ const BATTLE = (() => {
       // ABILITIES section header
       ctx.fillStyle='rgba(180,160,140,0.6)'; ctx.font='bold 10px Georgia';
       ctx.fillText('ABILITIES', px+8, y);
+      const pages = Math.ceil((cu.skills || []).length / SKILLS_PER_PAGE);
+      if (pages > 1) {
+        ctx.fillStyle = '#e6c2ff';
+        ctx.font = 'bold 14px Georgia';
+        ctx.fillText(`‹   ${skillPage + 1}/${pages}   ›`, px+pw-84, y - 2);
+      }
       ctx.strokeStyle='rgba(140,120,100,0.3)'; ctx.lineWidth=1;
       ctx.beginPath(); ctx.moveTo(px+8, y+12); ctx.lineTo(px+pw-8, y+12); ctx.stroke();
       y += 18;
 
       // Skill buttons
-      const skills = cu.skills || [];
+      const skills = visibleSkills(cu);
       const skillsStartY = y;
       for (let i=0;i<skills.length;i++) {
         const sk = DATA.SKILLS[skills[i]]; if (!sk) continue;
@@ -2949,8 +3163,8 @@ const BATTLE = (() => {
         ctx.lineWidth = isSel ? 2 : 1;
         roundRect2(px+4, sy, bw, 40, 4); ctx.stroke();
         ctx.fillStyle = hasMP ? '#e8e4e0' : '#666';
-        ctx.font = 'bold 12px Georgia'; ctx.textAlign='left'; ctx.textBaseline='top';
-        ctx.fillText(sk.name, px+10, sy+6);
+        ctx.font = INPUT.isTouch() ? 'bold 17px Georgia' : 'bold 12px Georgia'; ctx.textAlign='left'; ctx.textBaseline='top';
+        ctx.fillText(sk.name, px+10, sy+3);
         const mpText = `${sk.mp} MP`;
         ctx.font = '9px Arial';
         const mpWidth = ctx.measureText(mpText).width + 8;
@@ -3021,12 +3235,13 @@ const BATTLE = (() => {
         if (item) {
           ctx.fillStyle='#88ffaa'; ctx.font='10px Georgia';
           const tgtWord = item.offensive ? 'enemy' : 'ally';
-          ctx.fillText(`→ ${item.name}: Click ${tgtWord} to use`, px+4, cancelY+32);
+          const action = INPUT.isTouch() ? `Tap ${tgtWord} twice` : `Click ${tgtWord} to use`;
+          ctx.fillText(`→ ${item.name}: ${action}`, px+4, cancelY+32, pw-8);
         }
       }
     } else if (phase === 'playerMove') {
       ctx.fillStyle='#aabbcc'; ctx.font='12px Georgia';
-      ctx.fillText('Click blue tile', px+4, y);
+      ctx.fillText(INPUT.isTouch() ? 'Tap a blue tile twice' : 'Click blue tile', px+4, y);
       ctx.fillText('to move.', px+4, y+16);
       const cancelY = y + 34;
       ctx.fillStyle='#280000'; roundRect2(px+4, cancelY, pw-8, 24, 3); ctx.fill();
@@ -3320,17 +3535,23 @@ const BATTLE = (() => {
   function drawTooltip() {
     if (!hoveredUnit) return;
     const u = hoveredUnit;
-    const tw = 158, th = 130;
+    const scale = INPUT.isTouch() ? 1.55 : 1;
+    const tw = 158 * scale, th = 130 * scale;
     let tx = tooltipX + 14;
     let ty = tooltipY - th - 8;
     if (tx + tw > 900) tx = tooltipX - tw - 4;
     if (ty < 0) ty = tooltipY + 20;
 
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.scale(scale, scale);
+    tx = ty = 0;
+
     // Background
     ctx.fillStyle = 'rgba(4,3,14,0.96)';
-    roundRect2(tx, ty, tw, th, 4); ctx.fill();
+    roundRect2(tx, ty, 158, 130, 4); ctx.fill();
     ctx.strokeStyle = u.isPlayer ? '#4477aa' : '#aa4444'; ctx.lineWidth=1;
-    roundRect2(tx, ty, tw, th, 4); ctx.stroke();
+    roundRect2(tx, ty, 158, 130, 4); ctx.stroke();
 
     // Name header
     ctx.fillStyle = u.color; ctx.font = 'bold 12px Georgia';
@@ -3368,7 +3589,7 @@ const BATTLE = (() => {
       ctx.fillStyle = '#88ccaa'; ctx.font = '9px Georgia';
       ctx.fillText(tDesc[tt] || tt, tx+8, ty+110);
     }
-    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.restore();
   }
 
   function drawDefeatOverlay() {
@@ -3379,7 +3600,7 @@ const BATTLE = (() => {
     ctx.fillText('DEFEATED', 450, 260);
     ctx.shadowBlur=0;
     ctx.fillStyle='#ffffff'; ctx.font='18px Georgia';
-    ctx.fillText('Press Space / Enter to retry', 450, 324);
+    ctx.fillText(INPUT.isTouch() ? 'Tap or press Enter to retry' : 'Press Space / Enter to retry', 450, 324);
     ctx.textAlign='left'; ctx.textBaseline='top';
   }
 

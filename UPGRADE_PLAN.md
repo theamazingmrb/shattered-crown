@@ -7,9 +7,17 @@
 
 Baseline: ~10,513 LOC, 8 modules. The CT turn engine, 12×7 grid, 12-act story, save/difficulty/bestiary/banter all exist and are good. **Your CT engine is the hardest part of FFT and it's already done** — we build on it.
 
-> **STATUS (current):** Phase 1 ✅ · Phase 2 ✅ · Phase 3 **in progress** — 3a economy (gold + shops) ✅; **Wounded stakes + town shrines**, path actions (3b), town NPCs (3c), Disciplines (3d) not started. Phase 4 (audio/polish) not started.
+> **STATUS (current):** Phase 1 ✅ · Phase 2 ✅ · Phase 3 **in progress** — 3a economy (gold + shops) ✅; **Wounded stakes + town shrines**, path actions (3b), town NPCs (3c), Disciplines (3d) not started. Phase 4 (audio/polish) has Round 1 audio unlock and combat cue changes.
 > Playtested B1–B4 in-browser; shipped traveling projectiles, the Sunflare Vial (first offensive consumable), an enemy-weakness data fix (10 enemies had unhittable weaknesses), and a difficulty/consumables plumbing bug fix along the way.
 > The *Wounded penalty + town shrines* stakes are the chosen design and the natural **next** Phase-3 piece — the shrine is the gold-sink that makes the new economy matter.
+
+## Mobile-first overhaul, Round 1
+
+Implemented the safe-area layout, native touch deck, install manifest, tap-to-move, combat forecasts and confirmation, long-press inspection, and iOS audio unlock. Portrait battles remain playable with a rotation hint.
+
+Save v2.2 adds collected chests, story flags, and settings. Battle retry restores the original battle callback and difficulty, desktop quick-saves are scoped to the encounter, and victory results show awarded loot and the party damage MVP. The Chronicle unlocks with act progress. The Act II shrine choice precedes Thornhaven and changes later dialogue.
+
+Run `node tests/verify.mjs` for the dependency-free regression suite. The mobile playtest matrix uses 390×844 and 844×390.
 
 ---
 
@@ -38,7 +46,7 @@ Progress: **PHASE 1 COMPLETE — 1a ✅ · 1b ✅ · 1c ✅ · 1d ✅ · 1e ✅ 
 - Every player skill tagged `weaponType`/`element`; every enemy template tagged `guardType`/`weak[]`/`resist[]`/`guardMax`.
 - Multiplier applied at top of `applyHit()` (battle.js): weakness ×1.25, weapon disadvantage ×0.75, element resist ×0.5, weapon+element stack. Shows `WEAK!`/`RESIST` floats.
 - Discovered weaknesses persist to `bestiary[key].weakKnown` via `persistBattleStats()` (main.js).
-- **Known issue surfaced:** live `onBattleEnd` (main.js ~734) is the 3-arg one; the 6-arg version is dead (hoisting-shadowed). Enemy drops are still not awarded in the live path — deferred to Phase 3 economy.
+- Round 1 awards drops through the active battle wrapper and lists them on the victory screen.
 
 ### 1b. Positioning: Flanking, Facing & Support Bonds (FFT/FE) — ✅ DONE
 - **Facing:** units carry `facing` ('L'/'R'); set at placement, updated on move and on attack (caster faces target, in `applyHit`). A back-attack (attacker on the side the target faces away from) deals **×1.30** — `DATA.backAttackMult`. Small facing chevron drawn per unit. Verified live: back-attack Slash = 28 (>front max 27).

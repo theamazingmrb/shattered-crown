@@ -11,7 +11,7 @@ const SAVE = (() => {
   function key(slot) { return PREFIX + slot; }
   return {
     get(slot) {
-      try { const r = localStorage.getItem(key(slot)); return r ? JSON.parse(r) : null; }
+      try { const r = localStorage.getItem(key(slot)); return r ? DATA.normalizeSave(JSON.parse(r)) : null; }
       catch(e) { return null; }
     },
     set(slot, data) {
@@ -29,7 +29,19 @@ const GAME = (() => {
   const W = 900, H = 620;
 
   // ── Game state ──────────────────────────────────────────────
-  let state       = 'PROLOGUE';
+  let state = 'PROLOGUE';
+  const rotateHint = document.getElementById('rotate-hint');
+  const waitButton = document.querySelector('#touch-deck [data-key="End"]');
+  const container = document.getElementById('game-container');
+
+  function setState(next) {
+    if (state === next) return;
+    state = next;
+    INPUT.clearClicks();
+    WORLD.clearTapPath();
+    rotateHint.hidden = state !== 'BATTLE';
+    container.dataset.state = state;
+  }
   let actProgress = 0;       // 0=beginning, 1=after act1, etc.
   let actTriggered = {};     // which act triggers have fired
   let titleTime   = 0;
@@ -43,6 +55,12 @@ const GAME = (() => {
   let gold = 0;             // Phase 3a economy: spent at town shops
   let lastGoldEarned = 0;   // gold from the most recent battle (victory display)
   let lastBattleDef = null;
+  let lastBattleKey = null;
+  let lastBattleCb = null;
+  let lastBattleStats = null;
+  let lastDropLines = [];
+  let storyFlags = {};
+  let settings = { battleSpeed: 1 };
   let finalChoiceResult = null;  // 0=Path A Keeper, 1=Path B Swap
   let varethChoiceResult = null; // 0=resist, 1=accept
   let kingFreed   = false;
@@ -86,7 +104,10 @@ const GAME = (() => {
   // ── Save / Load helpers ───────────────────────────────────────
   function saveGame(slot) {
     const data = {
-      version: '2.1',
+      version: '2.2',
+      collectedChests: WORLD.collectedChests(),
+      storyFlags,
+      settings,
       savedAt: Date.now(),
       gold,
       actProgress,
@@ -124,6 +145,8 @@ const GAME = (() => {
   function loadFromSave(slot) {
     const save = SAVE.get(slot);
     if (!save) return;
+    storyFlags = save.storyFlags;
+    settings = save.settings;
     actProgress        = save.actProgress    || 0;
     actTriggered       = save.actTriggered   || {};
     finalChoiceResult  = save.finalChoiceResult  ?? null;
@@ -164,13 +187,16 @@ const GAME = (() => {
       party.push(ch);
     }
 
+    if (!party.length) initParty();
+
     // Restore world position
     WORLD.init();
+    WORLD.setCollectedChests(save.collectedChests);
     if (save.playerPos) WORLD.setPlayerPos(save.playerPos.tx, save.playerPos.ty);
 
     UI.showNotif('Game loaded!', '#44ffaa', 2000);
     AUDIO.crossfadeTo('world', 1200);
-    state = 'WORLD';
+    setState('WORLD');
     UI.fadeIn(500);
   }
 
@@ -228,7 +254,7 @@ const GAME = (() => {
       return { key, name: src.name, desc: src.desc, price: src.price || 0,
                chars: eq ? eq.chars : null, isConsumable: !!cons };
     };
-    state = 'SHOP';
+    setState('SHOP');
     UI.openShop({
       shopName,
       getGold: () => gold,
@@ -300,6 +326,8 @@ const GAME = (() => {
         gold               = 50;   // a small purse to start
         actProgress        = 0;
         actTriggered       = {};
+        storyFlags         = {};
+        settings           = { battleSpeed: 1 };
         finalChoiceResult  = null;
         varethChoiceResult = null;
         kingFreed          = false;
@@ -307,7 +335,7 @@ const GAME = (() => {
         console.log('[NEW GAME] Party initialized:', party);
         WORLD.init();
         console.log('[NEW GAME] World initialized');
-        state = 'WORLD';
+        setState('WORLD');
         console.log('[NEW GAME] State set to WORLD');
         AUDIO.crossfadeTo('world', 1200);
         setTimeout(() => {
@@ -410,12 +438,19 @@ const GAME = (() => {
     if (!actTriggered['act2shrine'] && actProgress === 2) {
       if (tx >= 14 && tx <= 16 && ty >= 7 && ty <= 9) {
         actTriggered['act2shrine'] = true;
-        UI.startDialogue(DATA.STORY.act2Shrine);
+        WORLD.clearTapPath();
+        UI.startDialogue(DATA.STORY.act2Shrine, checkWorldTrigger);
+        UI.onChoice(handleStoryChoice);
+        return;
       }
     }
     // Act 3 — Thornhaven
     if (!actTriggered['act3'] && actProgress === 2) {
-      if (tx >= 11 && tx <= 14 && ty >= 7 && ty <= 9) {
+      if (tx >= 11 && tx <= 13 && ty >= 7 && ty <= 9) {
+        if (!actTriggered.act2shrine) {
+          UI.showNotif('Visit the shrine in eastern Mirewood first.', '#ddbbff', 2200);
+          return;
+        }
         actTriggered['act3'] = true;
         triggerAct3();
       }
@@ -504,7 +539,12 @@ const GAME = (() => {
 
   function triggerAct3() {
     UI.showActBanner("Act III — The Healer's Price", 'Thornhaven');
-    UI.startDialogue(DATA.STORY.act3Pre, () => {
+    const reaction = DATA.STORY.shrineOfferingReactions[storyFlags.shrineOffering];
+    const lines = DATA.STORY.act3Pre.map((line, i) => {
+      if (i !== 0 || !reaction) return line;
+      return { ...line, text: line.text + ' ' + reaction.act3 };
+    });
+    UI.startDialogue(lines, () => {
       startBattle('battle3', (result, survivors) => {
         onBattleEnd(result, survivors, 'battle3');
       });
@@ -520,7 +560,7 @@ const GAME = (() => {
         restorePartyAfterBattle(survivors);
         const expLines = awardExp(DATA.BATTLES.battle4.expReward || 55);
         const lines = ['The guildhouse is cleared.', 'But the night is young...', ...expLines];
-        UI.showVictory(lines, () => {
+        showBattleVictory(lines, () => {
           setTimeout(() => {
             startBattle('battle5', (result2, survivors2) => {
               onBattleEnd(result2, survivors2, 'battle5');
@@ -541,10 +581,12 @@ const GAME = (() => {
         if (result === 'victory') {
           restorePartyAfterBattle(survivors);
           const expLines = awardExp(30);
-          UI.showVictory(['Justice served.', 'Refugees freed.', ...expLines], () => {
+          showBattleVictory(['Justice served.', 'Refugees freed.', ...expLines], () => {
+            setState('WORLD');
+            AUDIO.crossfadeTo('world', 1200);
             if (!inventory.includes('luckyCharm')) { inventory.push('luckyCharm'); UI.showNotif("Found: Lucky Charm!", '#ffdd44', 2000); }
           });
-        }
+        } else onBattleDefeat('battle5opt');
       });
     });
   }
@@ -612,13 +654,12 @@ const GAME = (() => {
         triggerAct10PathA();
       }
     });
-    // Register choice callback
-    window._GAME_choiceCallback = (cid, cv) => {
-      if (cid === 'finalChoice') {
-        finalChoiceResult = cv;
-        window._GAME_choiceCallback = null;
-      }
-    };
+    UI.onChoice(handleStoryChoice);
+  }
+
+  function handleStoryChoice(id, value) {
+    if (id === 'finalChoice') finalChoiceResult = value;
+    if (id === 'shrineOffering') storyFlags.shrineOffering = value === 0 ? 'candle' : 'stone';
   }
 
   function triggerAct10PathA() {
@@ -641,7 +682,9 @@ const GAME = (() => {
       if (result === 'defeat') { onBattleDefeat('battle10b'); return; }
       restorePartyAfterBattle(survivors);
       const expLines = awardExp(150);
-      UI.showVictory(['Vareth is sealed!', ...expLines], () => {
+      showBattleVictory(['Vareth is sealed!', ...expLines], () => {
+        setState('WORLD');
+        AUDIO.crossfadeTo('world', 1200);
         UI.startDialogue(DATA.STORY.act10PathBSuccess, () => {
           UI.startDialogue(DATA.STORY.act10Convergence, () => {
             actProgress = 11;
@@ -677,7 +720,7 @@ const GAME = (() => {
       UI.startDialogue(DATA.STORY.epilogueFinal, () => {
         // Begin ending scroll
         UI.fadeOut(() => {
-          state = 'ENDING';
+          setState('ENDING');
           UI.startEnding();
           UI.fadeIn(800);
         }, 1000);
@@ -708,17 +751,37 @@ const GAME = (() => {
     const battleDef = DATA.BATTLES[battleKey];
     if (!battleDef) { if (cb) cb('victory', party); return; }
     lastBattleDef = battleDef;
+    lastBattleKey = battleKey;
+    lastBattleCb = cb;
+    lastGoldEarned = 0;
+    lastBattleStats = null;
+    lastDropLines = [];
 
     const musicTrack = BOSS_BATTLES.has(battleKey) ? 'boss' : 'battle';
     UI.fadeOut(() => {
-      state = 'BATTLE';
+      setState('BATTLE');
       AUDIO.crossfadeTo(musicTrack, 800);
-      // Wrap cb to capture battle stats (bestiary + discovered weaknesses).
-      // Pass difficulty + consumables through so the ITEMS menu is stocked and
-      // damage scales to the chosen mode (both were being dropped before).
+      // Fold victory rewards and the remaining supplies into the campaign.
       BATTLE.startBattle(battleDef, party, (result, survivors, varAcc, inv, drops, stats) => {
         persistBattleStats(stats);
-        if (inv) partyInventory = inv;   // carry surviving consumables back out
+        if (result === 'victory') {
+          if (inv) partyInventory = inv;
+          lastGoldEarned = stats?.goldEarned || 0;
+          gold += lastGoldEarned;
+          lastBattleStats = stats;
+          const totals = new Map();
+          for (const { key, count } of drops || []) {
+            if (DATA.EQUIPMENT[key]) {
+              if (!inventory.includes(key)) inventory.push(key);
+              totals.set(key, 1);
+            } else if (DATA.CONSUMABLES[key]) {
+              partyInventory[key] = (partyInventory[key] || 0) + count;
+              totals.set(key, (totals.get(key) || 0) + count);
+            }
+          }
+          lastDropLines = [...totals].map(([key, count]) =>
+            'Found: ' + (DATA.EQUIPMENT[key] || DATA.CONSUMABLES[key]).name + (count > 1 ? ' ×' + count : ''));
+        }
         if (cb) cb(result, survivors, varAcc, inv, drops, stats);
       }, difficulty, partyInventory);
       UI.fadeIn(300);
@@ -729,9 +792,6 @@ const GAME = (() => {
   // weaknesses the party discovered. Safe to call with partial/undefined stats.
   function persistBattleStats(stats) {
     if (!stats) return;
-    // Phase 3a: bank gold earned this battle (used by the victory screen).
-    lastGoldEarned = stats.goldEarned || 0;
-    gold += lastGoldEarned;
     for (const key of (stats.enemiesSeen || [])) {
       if (!bestiary[key]) bestiary[key] = { seen: true, count: 0 };
     }
@@ -763,25 +823,29 @@ const GAME = (() => {
     if (expLines.some(l => l.includes('Level') || l.includes('Learned')))
       setTimeout(() => AUDIO.sfx.levelUp(), 600);
 
-    const goldLine = lastGoldEarned > 0 ? [`+${lastGoldEarned} Gold`] : [];
-    UI.showVictory([`+${expAmount} EXP`, ...goldLine, ...expLines], () => {
+    showBattleVictory([`+${expAmount} EXP`, ...expLines], () => {
       UI.fadeOut(() => {
-        state = 'WORLD';
+        setState('WORLD');
         AUDIO.crossfadeTo('world', 1200);
         doPostBattleStory(actKey);
         UI.fadeIn(400);
       }, 500);
-    }, party.filter(p => !p.dead));
+    });
+  }
+
+  function showBattleVictory(lines, cb) {
+    const goldLine = lastGoldEarned > 0 ? [`+${lastGoldEarned} Gold`] : [];
+    UI.showVictory([...goldLine, ...lines, ...lastDropLines], cb, lastBattleStats, party);
   }
 
   function onBattleDefeat(actKey) {
     AUDIO.crossfadeTo('gameover', 1000);
-    state = 'GAMEOVER';
+    setState('GAMEOVER');
     UI.resetGameOver();
   }
 
   function retryBattle() {
-    if (!lastBattleDef) return;
+    if (!lastBattleKey || UI.isFading()) return;
     // Restore party
     for (const ch of party) {
       ch.hp = ch.maxHp; ch.mp = ch.maxMp;
@@ -789,15 +853,7 @@ const GAME = (() => {
       ch.shieldActive = false; ch.barrierActive = false;
     }
     UI.resetGameOver();
-    UI.fadeOut(() => {
-      state = 'BATTLE';
-      BATTLE.startBattle(lastBattleDef, party, (result, survivors, varAcc) => {
-        if (lastBattleDef.id === 'battle9') varethChoiceResult = varAcc ? 1 : 0;
-        const actKey = lastBattleDef.id;
-        onBattleEnd(result, survivors, actKey);
-      });
-      UI.fadeIn(300);
-    }, 400);
+    startBattle(lastBattleKey, lastBattleCb);
   }
 
   function doPostBattleStory(actKey) {
@@ -923,6 +979,9 @@ const GAME = (() => {
     lastTime = ts;
 
     update(dt);
+    const battlePhase = BATTLE.getPhase();
+    waitButton.hidden = state !== 'BATTLE' || UI.isDialogueActive() ||
+      !(battlePhase.startsWith('player') || battlePhase === 'itemTarget');
     draw(dt);
 
     INPUT.flush();
@@ -945,14 +1004,15 @@ const GAME = (() => {
 
     switch (state) {
       case 'PROLOGUE':
-        if (INPUT.wasPressed('Escape') || INPUT.wasPressed('Enter')) {
+        if (UI.isFading()) break;
+        if (INPUT.wasPressed('Escape') || INPUT.wasPressed('Enter') || INPUT.consumeClick()) {
           console.log('[PROLOGUE] Skipping to title screen...');
-          UI.fadeOut(() => { state = 'TITLE'; titleTime = 0; rebuildTitleMenu(); UI.fadeIn(); }, 300);
+          UI.fadeOut(() => { setState('TITLE'); titleTime = 0; rebuildTitleMenu(); UI.fadeIn(); }, 300);
           return;
         }
         const pDone = UI.updatePrologue(dt);
         if (pDone) {
-          UI.fadeOut(() => { state = 'TITLE'; titleTime = 0; rebuildTitleMenu(); UI.fadeIn(); }, 600);
+          UI.fadeOut(() => { setState('TITLE'); titleTime = 0; rebuildTitleMenu(); UI.fadeIn(); }, 600);
         }
         break;
 
@@ -969,23 +1029,16 @@ const GAME = (() => {
           AUDIO.sfx.menuSelect();
         }
 
-        // Mouse hover / click on menu items
-        (function() {
-          const click = INPUT.consumeClick();
-          if (click) {
-            const menuStartY = 368;
-            const menuItemH  = 38;
-            for (let i = 0; i < titleMenuItems.length; i++) {
-              const iy = menuStartY + i * menuItemH;
-              if (click.y >= iy - 2 && click.y <= iy + menuItemH - 2 &&
-                  click.x >= 250 && click.x <= 650) {
-                if (titleMenuIdx !== i) { titleMenuIdx = i; AUDIO.sfx.menuSelect(); }
-                activateTitleMenuItem(titleMenuItems[i]);
-                return;
-              }
-            }
+        const click = INPUT.consumeClick();
+        if (click) {
+          const index = UI.titleHit(click, titleMenuItems.length);
+          if (index >= 0) {
+            if (titleMenuIdx !== index) AUDIO.sfx.menuSelect();
+            titleMenuIdx = index;
+            activateTitleMenuItem(titleMenuItems[index]);
+            break;
           }
-        })();
+        }
 
         if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ')) {
           activateTitleMenuItem(titleMenuItems[titleMenuIdx]);
@@ -993,7 +1046,9 @@ const GAME = (() => {
         break;
 
       case 'WORLD':
+        const wasInDialogue = UI.isDialogueActive();
         UI.updateDialogue(dt);
+        if (wasInDialogue || state !== 'WORLD') break;
         if (UI.isMenuOpen()) {
           UI.updateMenu(dt, inventory);
         } else {
@@ -1001,6 +1056,7 @@ const GAME = (() => {
             checkWorldTrigger,
             party,
             actProgress,
+            storyFlags,
             collectItem,
             openShop,
           });
@@ -1009,31 +1065,39 @@ const GAME = (() => {
 
       case 'SHOP':
         UI.updateShop(dt);
-        if (!UI.isShopOpen()) state = 'WORLD';
+        if (!UI.isShopOpen()) setState('WORLD');
         break;
 
       case 'BATTLE':
-        BATTLE.update(dt);
+        if (!UI.isFading()) BATTLE.update(dt);
         UI.updateDialogue(dt);
         break;
 
       case 'GAMEOVER':
-        if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ')) {
+        if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ') || INPUT.consumeClick()) {
           retryBattle();
         }
         break;
 
       case 'ENDING':
         // Ending scroll — press any key to skip to title
-        if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ') || INPUT.wasPressed('Escape')) {
+        if (!UI.isFading() && (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ') || INPUT.wasPressed('Escape') || INPUT.consumeClick())) {
           AUDIO.crossfadeTo('title', 1500);
-          UI.fadeOut(() => { state = 'TITLE'; titleTime = 0; rebuildTitleMenu(); UI.fadeIn(); }, 600);
+          UI.fadeOut(() => { setState('TITLE'); titleTime = 0; rebuildTitleMenu(); UI.fadeIn(); }, 600);
         }
         break;
     }
   }
 
   function draw(dt) {
+    // Keep logical game coordinates while matching the display's pixel density.
+    const scale = Math.max(1, Math.min(2, canvas.clientWidth * (window.devicePixelRatio || 1) / W));
+    const backingWidth = Math.round(W * scale), backingHeight = Math.round(H * scale);
+    if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
+      canvas.width = backingWidth;
+      canvas.height = backingHeight;
+      ctx.setTransform(backingWidth / W, 0, 0, backingHeight / H, 0, 0);
+    }
     ctx.clearRect(0, 0, W, H);
 
     switch (state) {
@@ -1053,9 +1117,9 @@ const GAME = (() => {
           UI.drawWorldHUD(party, WORLD.getLocationName(WORLD.getPlayerTile().tx, WORLD.getPlayerTile().ty, actProgress), actProgress);
           UI.drawDialogue();
           UI.drawActBanner();
-          UI.drawNotif();
           UI.drawVictory();
           if (UI.isMenuOpen()) UI.drawMenu(party, inventory);
+          UI.drawNotif();
           UI.drawFade();
         } catch (err) {
           console.error('[DRAW ERROR] Error drawing WORLD state:', err);
@@ -1075,7 +1139,9 @@ const GAME = (() => {
 
       case 'BATTLE':
         BATTLE.draw();
+        UI.drawDialogue();
         UI.drawVictory();
+        UI.drawNotif();
         UI.drawActBanner();
         UI.drawFade();
         break;
@@ -1091,8 +1157,9 @@ const GAME = (() => {
         const done = UI.drawEnding(dt);
         if (done) {
           setTimeout(() => {
+            if (state !== 'ENDING' || UI.isFading()) return;
             AUDIO.crossfadeTo('title', 1500);
-            UI.fadeOut(() => { state = 'TITLE'; titleTime = 0; rebuildTitleMenu(); UI.fadeIn(); }, 600);
+            UI.fadeOut(() => { setState('TITLE'); titleTime = 0; rebuildTitleMenu(); UI.fadeIn(); }, 600);
           }, 2000);
         }
         UI.drawFade();
@@ -1105,18 +1172,10 @@ const GAME = (() => {
     AUDIO.init();
     rebuildTitleMenu();
 
-    // Unlock audio on first user interaction
-    const unlockAudio = () => {
-      AUDIO.ensureCtx();
-      AUDIO.playMusic('title');
-      document.removeEventListener('keydown', unlockAudio);
-      document.removeEventListener('mousedown', unlockAudio);
-    };
-    document.addEventListener('keydown', unlockAudio);
-    document.addEventListener('mousedown', unlockAudio);
-
+    AUDIO.installUnlock('title');
     UI.setSaveCallback((slot) => saveGame(slot));
     UI.setBestiaryCallback(() => bestiary);
+    UI.setLoreCallback(() => DATA.unlockedLore(actProgress));
     UI.startPrologue();
     requestAnimationFrame(loop);
   }

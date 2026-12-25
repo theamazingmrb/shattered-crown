@@ -212,7 +212,7 @@ const DATA = (() => {
               "It is described as a knot — a binding. A place where the divine and the mortal worlds meet.",
               "The question the monks always asked was: who tied the knot, and did they know what they were binding?"],
       actMin:2, actMax:99 },
-    { tx:16, ty:7,  name:'Cartographer', color:'#99bb99', portrait:'none',
+    { tx:16, ty:7,  name:'Cartographer', color:'#99bb99', portrait:'none', shrineOfferingLine:2,
       lines:["I've been mapping the kingdom for eight years. It keeps changing.",
               "Not the geography — the authority. Which towns report to which lord. It shifts every season.",
               "Used to be simple. Valdris was the name. Now it's a question."],
@@ -1118,6 +1118,8 @@ const DATA = (() => {
         text:"A liability who can incinerate twenty enemies at once." },
       { name:'Lyra', color:'#bb55ff', portrait:'lyra',
         text:"...Welcome aboard." },
+      { name:'Theron', color:'#ff4444', portrait:'theron',
+        text:"Before you go to Thornhaven, take the eastern path to the shrine. Your shard has been pulling us toward it." },
     ],
 
     // Shrine vision
@@ -1134,9 +1136,23 @@ const DATA = (() => {
         text:"My father was... guarding it. He wasn't just a farmer who happened to have a shard. He was chosen." },
       { name:'Theron', color:'#ff4444', portrait:'theron',
         text:"Not just chosen. Look at the shard when you hold it. The light responds to your touch. This isn't coincidence, Kael. Your bloodline may be literally bound to the Crown." },
+      { name:'Kael', color:'#4488ff', portrait:'kael',
+        text:"The offering bowl is still here. What should I leave for him?",
+        isChoice:true, choiceId:'shrineOffering', choices:['Light a candle', 'Leave a white stone'] },
     ],
 
     // ── ACT 3 ────────────────────────────────────────────────────
+    shrineOfferingReactions: {
+      candle: {
+        act3: "I keep thinking about the candle. I hope it burns long enough for someone to find their way home.",
+        npc: "I saw the candle at the shrine. I'll mark it on my map as a place to stop after dark.",
+      },
+      stone: {
+        act3: "There were other stones in the bowl. I wonder how many people came looking for someone, like I did.",
+        npc: "I passed the shrine this morning. Someone set a second white stone beside yours.",
+      },
+    },
+
     act3Pre: [
       { name:'Kael', color:'#4488ff', portrait:'kael',
         text:"Thornhaven. Something's wrong here — the streets are too quiet." },
@@ -1971,6 +1987,90 @@ const DATA = (() => {
     return pool[Math.floor(Math.random() * pool.length)];
   }
 
+  function unlockedLore(actProgress) {
+    const loreActs = [0, 2, 3, 5, 1, 3, 6, 4, 8, 7, 6, 9];
+    const entries = STORY.loreEntries.map((text, i) => ({
+      title: 'Valdris Lore', text, act: loreActs[i] ?? 12,
+    }));
+    const joins = { kael: 0, lyra: 1, theron: 2, sera: 3 };
+    for (const [key, fragments] of Object.entries(STORY.backstoryFragments)) {
+      fragments.forEach((text, i) => {
+        entries.push({ title: CHAR_TEMPLATES[key].name, text, act: joins[key] + i * 3 });
+      });
+    }
+    return entries.filter(entry => entry.act <= actProgress).sort((a, b) => a.act - b.act);
+  }
+
+  function normalizeSave(raw) {
+    const record = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const number = (value, fallback, min = 0) => Number.isFinite(value) && value >= min ? value : fallback;
+    const choice = value => value === 0 || value === 1 ? value : null;
+    const src = record(raw);
+    const pos = record(src.playerPos);
+    const validPos = Number.isInteger(pos.tx) && Number.isInteger(pos.ty) &&
+      TILE_WALKABLE[WORLD_MAP[pos.ty]?.[pos.tx]] === true;
+    const party = [];
+    const seen = new Set();
+    for (const entry of Array.isArray(src.party) ? src.party : []) {
+      const key = typeof entry?.name === 'string' ? entry.name.toLowerCase() : '';
+      if (!Object.hasOwn(CHAR_TEMPLATES, key) || seen.has(key)) continue;
+      seen.add(key);
+      const char = makeChar(CHAR_TEMPLATES[key]);
+      const equipment = record(entry.equipment);
+      for (const slot of Object.keys(char.equipment)) {
+        const item = equipment[slot];
+        const eq = Object.hasOwn(EQUIPMENT, item) && EQUIPMENT[item];
+        if (eq && eq.slot === slot && (!eq.chars || eq.chars.includes(char.name))) char.equipment[slot] = item;
+      }
+      const skills = Array.isArray(entry.skills) ? entry.skills.filter(k => Object.hasOwn(SKILLS, k)) : [];
+      party.push({
+        name: char.name,
+        level: number(entry.level, 1, 1),
+        exp: number(entry.exp, 0),
+        hp: number(entry.hp, char.hp),
+        mp: number(entry.mp, char.mp),
+        baseMaxHp: number(entry.baseMaxHp, char.baseMaxHp, 1),
+        baseMaxMp: number(entry.baseMaxMp, char.baseMaxMp),
+        baseAtk: number(entry.baseAtk, char.baseAtk),
+        baseDef: number(entry.baseDef, char.baseDef),
+        baseMag: number(entry.baseMag, char.baseMag),
+        baseSPD: number(entry.baseSPD, char.baseSPD, 1),
+        equipment: char.equipment,
+        skills: skills.length ? skills : char.skills,
+        dead: entry.dead === true,
+      });
+    }
+    const offering = record(src.storyFlags).shrineOffering;
+    return {
+      version: '2.2',
+      savedAt: number(src.savedAt, 0),
+      gold: number(src.gold, 0),
+      actProgress: number(src.actProgress, 0),
+      actTriggered: { ...record(src.actTriggered) },
+      finalChoiceResult: choice(src.finalChoiceResult),
+      varethChoiceResult: choice(src.varethChoiceResult),
+      kingFreed: src.kingFreed === true,
+      difficulty: ['casual', 'normal', 'hardcore'].includes(src.difficulty) ? src.difficulty : 'normal',
+      playerPos: validPos ? { tx: pos.tx, ty: pos.ty } : { tx: 4, ty: 7 },
+      inventory: Array.isArray(src.inventory) ? src.inventory.filter(k => Object.hasOwn(EQUIPMENT, k)) : [],
+      partyInventory: src.partyInventory && src.partyInventory === record(src.partyInventory)
+        ? Object.fromEntries(Object.entries(src.partyInventory).filter(([k, n]) =>
+            Object.hasOwn(CONSUMABLES, k) && Number.isInteger(n) && n > 0))
+        : { hp_potion: 2, mp_potion: 1 },
+      bestiary: Object.fromEntries(Object.entries(record(src.bestiary)).filter(([k]) =>
+        Object.hasOwn(ENEMY_TEMPLATES, k)).map(([k, value]) => {
+          const entry = record(value);
+          return [k, { seen: entry.seen === true, count: number(entry.count, 0),
+            weakKnown: Array.isArray(entry.weakKnown) ? entry.weakKnown.filter(t => typeof t === 'string') : [] }];
+        })),
+      collectedChests: Object.fromEntries(CHESTS.filter(chest => record(src.collectedChests)[chest.id] === true)
+        .map(chest => [chest.id, true])),
+      storyFlags: ['candle', 'stone'].includes(offering) ? { shrineOffering: offering } : {},
+      settings: { battleSpeed: number(record(src.settings).battleSpeed, 1, 0.1) },
+      party,
+    };
+  }
+
   return {
     WORLD_MAP, TILE_COLORS, TILE_WALKABLE, LOCATIONS, NPCS, CHESTS,
     EQUIPMENT, SKILLS, CHAR_TEMPLATES, ENEMY_TEMPLATES,
@@ -1978,6 +2078,6 @@ const DATA = (() => {
     CONSUMABLES, rollDrops,
     expForLevel, makeChar, applyEquipment, getBanter,
     counterMult, weaknessTokens, WEAPON_BEATS, ELEMENTS,
-    backAttackMult, isFlanked, adjacentAllies,
+    backAttackMult, isFlanked, adjacentAllies, normalizeSave, unlockedLore,
   };
 })();

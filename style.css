@@ -4,33 +4,141 @@
   box-sizing: border-box;
 }
 
-body {
-  background: #04040e;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  min-height: 100vh;
-  font-family: 'Georgia', serif;
+html, body {
+  height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: radial-gradient(ellipse at center, #1c1034, #070611 72%);
+  font-family: Georgia, serif;
 }
 
 #game-container {
+  --safe-h: calc(env(safe-area-inset-top) + env(safe-area-inset-bottom));
   position: relative;
-  width: 900px;
-  height: 620px;
+  aspect-ratio: 900/620;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  width: min(900px, 100%, calc((100dvh - var(--safe-h) - var(--deck-h, 0px)) * 900/620));
 }
 
 #game-canvas {
   display: block;
-  cursor: default;
-  border: 2px solid #2a1a4a;
-  box-shadow:
-    0 0 60px rgba(120, 60, 220, 0.4),
-    0 0 120px rgba(60, 20, 120, 0.25),
-    inset 0 0 60px rgba(0, 0, 0, 0.5);
-  border-radius: 2px;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 900/620;
+  outline: 1px solid #4b326e;
+  box-shadow: 0 0 58px #783cdc49;
+  border-radius: 3px;
 }
 
-#game-canvas.clickable {
-  cursor: pointer;
+#game-canvas.clickable { cursor: pointer; }
+[hidden] { display: none !important; }
+
+#game-container:has(#touch-deck:not([hidden])) {
+  --deck-h: 160px;
+  display: grid;
+  grid-template-rows: min-content auto;
+  gap: 12px;
+  aspect-ratio: auto;
 }
+
+#touch-deck {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.touch-directions, .touch-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 56px);
+  grid-template-rows: repeat(2, 56px);
+  gap: 3px;
+  align-items: center;
+}
+
+.touch-directions [data-key="ArrowUp"] { grid-column: 2; grid-row: 1; }
+.touch-directions [data-key="ArrowLeft"] { grid-column: 1; grid-row: 2; }
+.touch-directions [data-key="ArrowDown"] { grid-column: 2; grid-row: 2; }
+.touch-directions [data-key="ArrowRight"] { grid-column: 3; grid-row: 2; }
+.touch-actions [data-key="End"] { grid-row: 2; }
+.touch-actions [data-key="Tab"] { grid-column: 3; grid-row: 1; }
+
+#touch-deck button {
+  min-width: 56px;
+  min-height: 56px;
+  border: 1px solid #6f5194;
+  border-radius: 14px;
+  background: linear-gradient(#32214e, #19112c);
+  box-shadow: inset 0 1px #9874b941, 0 4px 8px #04020b80;
+  color: #f1dbff;
+  font: bold 23px Georgia, serif;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#touch-deck button[data-key="Enter"] {
+  border-color: #b88b53;
+  color: #ffde9b;
+}
+
+#touch-deck button:active, #touch-deck button.is-held {
+  background: #573581;
+  box-shadow: 0 0 18px #a35efb93;
+}
+
+#rotate-hint {
+  position: absolute;
+  top: 100%;
+  width: 100%;
+  text-align: center;
+  color: #cdb7e6;
+  font-size: 13px;
+}
+
+@media (max-width: 365px) {
+  .touch-actions { grid-template-columns: repeat(2, 56px); }
+  .touch-actions [data-key="Tab"] { grid-column: 2; grid-row: 2; }
+}
+
+@media (orientation: landscape) {
+  #game-container:has(#touch-deck:not([hidden])) {
+    --deck-h: 0px;
+    width: min(900px, calc(100% - 312px), calc((100dvh - var(--safe-h)) * 900/620));
+    display: block;
+    transform: translateX(33px);
+  }
+
+  #touch-deck { display: contents; }
+
+  .touch-directions, .touch-actions {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  .touch-directions { right: calc(100% + 8px); }
+  .touch-actions {
+    left: calc(100% + 8px);
+    grid-template-columns: repeat(2, 56px);
+  }
+  .touch-actions [data-key="Tab"] { grid-column: 2; grid-row: 2; }
+  #rotate-hint { display: none; }
+}
+
+#touch-deck button[data-key="End"] { font-size: 15px; }
+body:not(:has(#touch-deck:not([hidden]))) #rotate-hint { display: none; }
