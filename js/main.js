@@ -60,6 +60,10 @@ const GAME = (() => {
   let lastBattleStats = null;
   let lastDropLines = [];
   let storyFlags = {};
+  let sideQuests = {};
+  let fieldActionsDone = {};
+  let bonds = DATA.normalizeSave().bonds;
+  let seenVignettes = {};
   const SETTINGS_KEY = 'shattered_crown_settings';
   const options = document.getElementById('game-options');
   const pauseButton = document.getElementById('battle-pause');
@@ -196,7 +200,8 @@ const GAME = (() => {
   // ── Save / Load helpers ───────────────────────────────────────
   function saveGame(slot) {
     const data = {
-      version: '2.2',
+      version: '2.3',
+      sideQuests, fieldActionsDone, bonds, seenVignettes,
       collectedChests: WORLD.collectedChests(),
       storyFlags,
       settings,
@@ -238,7 +243,7 @@ const GAME = (() => {
   function loadFromSave(slot) {
     const save = SAVE.get(slot);
     if (!save) return;
-    storyFlags = save.storyFlags;
+    ({ storyFlags, sideQuests, fieldActionsDone, bonds, seenVignettes } = save);
     if (!hasLocalSettings) {
       settings = save.settings;
       applySettings();
@@ -339,11 +344,176 @@ const GAME = (() => {
     }
   }
 
+  function worldContext() {
+    return { actProgress, partyNames:party.map(ch => ch.name), storyFlags, sideQuests, fieldActionsDone };
+  }
+
+  function earnBonds(names, points, member) {
+    for (const key of Object.keys(bonds)) {
+      const pair = key.split('-');
+      if (pair.every(name => names.includes(DATA.CHAR_TEMPLATES[name].name)) &&
+          (!member || pair.includes(member))) bonds[key] += points;
+    }
+  }
+
+  function applyWorldReward(reward, member) {
+    const lines = [];
+    for (const key of reward.items || []) {
+      const item = DATA.CONSUMABLES[key] || DATA.EQUIPMENT[key];
+      if (DATA.CONSUMABLES[key]) partyInventory[key] = (partyInventory[key] || 0) + 1;
+      else if (!inventory.includes(key)) inventory.push(key);
+      lines.push('Received ' + item.name);
+    }
+    if (reward.gold) {
+      gold += reward.gold;
+      lines.push(`+${reward.gold} Gold`);
+    }
+    if (reward.discount) lines.push('Permanent 15% shop discount');
+    if (reward.lore) lines.push('New Chronicle entry');
+    if (reward.heal) {
+      for (const ch of party) if (!ch.dead) ch.hp = ch.maxHp;
+      lines.push('Party HP restored');
+    }
+    if (reward.weaknesses) {
+      const weaknessesFound = Object.fromEntries(reward.weaknesses.map(key =>
+        [key, DATA.weaknessTokens(DATA.ENEMY_TEMPLATES[key])]));
+      persistBattleStats({ weaknessesFound });
+      lines.push('Bestiary weaknesses revealed');
+    }
+    earnBonds(worldContext().partyNames, reward.bond, member);
+    return lines;
+  }
+
+  function talkToNpc(npc) {
+    if (npc.shop) { openShop(npc); return; }
+    UI.startDialogue(DATA.resolveNpcDialogue(npc, worldContext()));
+  }
+
+  function interactWithNpc(npc) {
+    const { fields, quest } = DATA.npcOptions(npc, worldContext());
+    if (!fields.length && !quest) { talkToNpc(npc); return; }
+    const choices = [{ label:'Talk', action:() => talkToNpc(npc) }];
+    for (const field of fields) {
+      const name = DATA.CHAR_TEMPLATES[field.member].name;
+      choices.push({ label:field.label, detail:field.status === 'locked' ? `Locked · Recruit ${name}`
+        : field.status === 'completed' ? `${name} · Completed` : name,
+        action:field.status === 'available' && (() => runFieldAction(npc, field)) });
+    }
+    if (quest) choices.push({ label:quest.title, detail:{ available:'Side quest', active:'Active · Return to battle',
+      completed:'Completed' }[quest.status], action:quest.status !== 'completed' && (() => openSideQuest(npc, quest)) });
+    UI.openActionCard(npc.name, choices);
+  }
+
+  function returnFromOptionalBattle() {
+    setState('WORLD');
+    AUDIO.crossfadeTo('world', 800);
+  }
+
+  function runFieldAction(npc, field) {
+    const award = () => {
+      const reward = DATA.fieldActionClaim(field.id, fieldActionsDone);
+      if (!reward) return [];
+      fieldActionsDone[field.id] = true;
+      return applyWorldReward(reward, field.member);
+    };
+    if (!DATA.fieldActionClaim(field.id, fieldActionsDone)) return;
+    UI.startDialogue([DATA.npcLine(npc, field.line)], () => {
+      if (!field.battle) { UI.showNotif(award().join(' · '), '#ffdf9b', 4200); return; }
+      startBattle(field.battle, result => {
+        returnFromOptionalBattle();
+        const rewards = result === 'victory' ? award() : [];
+        const lines = [DATA.npcLine(npc, result === 'victory' ? field.victory : field.defeat)];
+        if (rewards.length) lines.push(DATA.npcLine({ name:'Spar rewards', color:'#ffdf9b' }, rewards.join(' · ')));
+        UI.startDialogue(lines);
+      });
+    });
+  }
+
+  function openSideQuest(npc, quest) {
+    if (sideQuests[quest.id]?.status === 'completed') return;
+    const prepare = (choice, defer = false) => {
+      const outcome = DATA.resolveQuestChoice(quest.id, choice);
+      if (!outcome || sideQuests[quest.id]?.status === 'completed') return;
+      sideQuests[quest.id] = choice === undefined ? { status:'active' } : { status:'active', choice };
+      if (choice !== undefined) storyFlags[quest.id] = choice;
+      if (defer) {
+        UI.showNotif(`Quest accepted · ${quest.title}`, '#ffdf9b', 2500);
+        return;
+      }
+      startBattle(quest.battle, (result, survivors) => {
+        if (result === 'defeat') {
+          returnFromOptionalBattle();
+          UI.startDialogue([DATA.characterLine('kael', 'Fall back. We can come back when we’re ready.')]);
+          return;
+        }
+        restorePartyAfterBattle(survivors);
+        sideQuests[quest.id].status = 'completed';
+        const rewards = applyWorldReward(outcome.reward);
+        const exp = DATA.BATTLES[quest.battle].expReward;
+        const levels = awardExp(exp);
+        showBattleVictory([quest.title, `+${exp} EXP`, ...rewards, ...levels], () => {
+          returnFromOptionalBattle();
+          UI.startDialogue(outcome.victory.map(line => DATA.npcLine(npc, line)));
+        });
+      });
+    };
+
+    if (!party.some(ch => !ch.dead && ch.hp > 0)) {
+      UI.showNotif('Rest your party at a sanctuary first.', '#ffdf9b', 2800);
+      return;
+    }
+    const active = sideQuests[quest.id];
+    if (active) { prepare(active.choice); return; }
+    UI.startDialogue(quest.offer.map(line => DATA.npcLine(npc, line)), () => {
+      const choices = quest.choices ? Object.entries(quest.choices).map(([choice, option]) =>
+        ({ label:option.label, detail:option.consequence, action:() => {
+          prepare(choice, true);
+          UI.openActionCard(quest.title, [
+            { label:'Begin side battle', action:() => prepare(choice) },
+            { label:'Fight later', action:() => {} },
+          ]);
+        } }))
+        : [{ label:'Begin side battle', action:() => prepare() },
+          { label:'Accept quest for later', action:() => prepare(undefined, true) }];
+      choices.push({ label:'Come back later', action:() => {} });
+      UI.openActionCard(quest.title, choices);
+    });
+  }
+
+  function chronicleData() {
+    const present = worldContext().partyNames;
+    const pairs = Object.entries(DATA.BOND_VIGNETTES).flatMap(([id, vignette]) => {
+      const members = id.split('-').map(key => DATA.CHAR_TEMPLATES[key]);
+      if (!members.every(member => present.includes(member.name))) return [];
+      return [{ id, title:members.map(member => member.name).join(' & '), points:bonds[id],
+        rank:DATA.getBondRank(bonds[id]), bonus:DATA.getBondBonus(...members, bonds),
+        vignette:vignette.title, seen:seenVignettes[id] === true }];
+    });
+    const quests = Object.entries(sideQuests).map(([id, entry]) => {
+      const quest = DATA.SIDE_QUESTS[id];
+      const choice = DATA.resolveQuestChoice(id, entry.choice);
+      const detail = entry.status === 'completed' ? choice.victory[0] : choice.consequence;
+      return { title:quest.title, status:entry.status, text:detail || quest.summary };
+    });
+    return { lore:DATA.unlockedLore(actProgress, fieldActionsDone, sideQuests), quests, pairs,
+      playVignette(id) {
+        if (!pairs.some(pair => pair.id === id && pair.rank > 0)) return;
+        UI.startDialogue(DATA.BOND_VIGNETTES[id].lines.map(([key, line]) => DATA.characterLine(key, line)), () => {
+          seenVignettes[id] = true;
+          UI.reopenChronicle();
+        });
+      },
+    };
+  }
+
   // ── Shop (Phase 3a economy) ──────────────────────────────────
   // Open a town merchant. `stock` is an array of item keys the shop sells
   // (equipment or consumables). main owns gold/inventory mutations; UI just
   // renders and calls these callbacks.
-  function openShop(shopName, stock) {
+  function openShop(npc) {
+    const { name: shopName = npc.name, stock = [] } = npc.shop;
+    const discount = DATA.shopDiscount(npc.id, fieldActionsDone);
+    const buyPrice = price => DATA.shopBuyPrice(price, npc.id, fieldActionsDone);
     // A row for the shop UI: unify equipment + consumables.
     const rowFor = (key) => {
       const eq = DATA.EQUIPMENT[key], cons = DATA.CONSUMABLES[key];
@@ -353,11 +523,11 @@ const GAME = (() => {
     };
     setState('SHOP');
     UI.openShop({
-      shopName,
+      shopName: discount ? `${shopName} · ${discount}% off` : shopName,
       getGold: () => gold,
       // Buy list: the shop's fixed stock (equipment shown only if not already owned).
       getStock: () => stock.map(rowFor).filter(r => r &&
-        (r.isConsumable || !inventory.includes(r.key))),
+        (r.isConsumable || !inventory.includes(r.key))).map(r => ({ ...r, price:buyPrice(r.price) })),
       // Sell list: consumables in partyInventory + equipment in inventory (unequipped-tradeable).
       getSellables: () => {
         const out = [];
@@ -370,7 +540,8 @@ const GAME = (() => {
         return out;
       },
       buy: (key) => {
-        const r = rowFor(key); if (!r) return { ok:false, reason:'No such item.' };
+        const r = stock.includes(key) && rowFor(key); if (!r) return { ok:false, reason:'No such item.' };
+        r.price = buyPrice(r.price);
         if (gold < r.price) return { ok:false, reason:'Not enough gold.' };
         if (r.isConsumable) {
           partyInventory[key] = (partyInventory[key] || 0) + 1;
@@ -424,6 +595,10 @@ const GAME = (() => {
         actProgress        = 0;
         actTriggered       = {};
         storyFlags         = {};
+        sideQuests         = {};
+        fieldActionsDone   = {};
+        bonds              = DATA.normalizeSave().bonds;
+        seenVignettes      = {};
         finalChoiceResult  = null;
         varethChoiceResult = null;
         kingFreed          = false;
@@ -660,9 +835,14 @@ const GAME = (() => {
     });
   }
 
+  function storyWithEcho(act, lines) {
+    const echo = DATA.choiceEcho(act, storyFlags, sideQuests);
+    return echo ? [...lines, echo] : lines;
+  }
+
   function triggerAct4() {
     UI.showActBanner('Act IV — The City of Masks', 'Selvara');
-    UI.startDialogue(DATA.STORY.act4Pre, () => {
+    UI.startDialogue(storyWithEcho(4, DATA.STORY.act4Pre), () => {
       startBattle('battle4', (result, survivors) => {
         if (result === 'defeat') { onBattleDefeat('battle4'); return; }
         // After guild job, immediately into ambush
@@ -702,7 +882,7 @@ const GAME = (() => {
 
   function triggerAct5() {
     UI.showActBanner("Act V — The Cartographer's Truth", "Malachar's Observatory");
-    UI.startDialogue(DATA.STORY.act5Pre, () => {
+    UI.startDialogue(storyWithEcho(5, DATA.STORY.act5Pre), () => {
       // Guardian battle
       UI.startDialogue(DATA.STORY.act5Guardian, () => {
         startBattle('battleGuardians', (result, survivors) => {
@@ -714,7 +894,7 @@ const GAME = (() => {
 
   function triggerAct6() {
     UI.showActBanner('Act VI — What the Shadows Remember', 'Castle Undercity');
-    UI.startDialogue(DATA.STORY.act6Pre, () => {
+    UI.startDialogue(storyWithEcho(6, DATA.STORY.act6Pre), () => {
       startBattle('battle6', (result, survivors) => {
         onBattleEnd(result, survivors, 'battle6');
       });
@@ -723,7 +903,7 @@ const GAME = (() => {
 
   function triggerAct7() {
     UI.showActBanner("Act VII — The King's Prison", 'Castle Valdris');
-    UI.startDialogue(DATA.STORY.act7Pre, () => {
+    UI.startDialogue(storyWithEcho(7, DATA.STORY.act7Pre), () => {
       // Break stasis dialogue
       UI.startDialogue(DATA.STORY.act7BreakStasis, () => {
         kingFreed = true;
@@ -736,7 +916,7 @@ const GAME = (() => {
 
   function triggerAct8() {
     UI.showActBanner('Act VIII — The Architecture of Lies', 'Throne Room');
-    UI.startDialogue(DATA.STORY.act8Speech, () => {
+    UI.startDialogue(storyWithEcho(8, DATA.STORY.act8Speech), () => {
       startBattle('battle8', (result, survivors) => {
         onBattleEnd(result, survivors, 'battle8');
       });
@@ -871,10 +1051,16 @@ const GAME = (() => {
       setState('BATTLE');
       AUDIO.crossfadeTo(musicTrack, 800);
       // Fold victory rewards and the remaining supplies into the campaign.
-      BATTLE.startBattle(battleDef, party, (result, survivors, varAcc, inv, drops, stats) => {
-        persistBattleStats(stats);
+      const battleParty = battleDef.spar ? party.filter(ch => ch.name === 'Kael')
+        .map(ch => ({ ...ch, hp:ch.maxHp, mp:ch.maxMp, dead:false })) : party;
+      BATTLE.startBattle(battleDef, battleParty, (result, survivors, varAcc, inv, drops, stats) => {
+        if (!battleDef.spar) persistBattleStats(stats);
         if (result === 'victory') {
-          if (inv) partyInventory = inv;
+          if (inv && !battleDef.spar) partyInventory = inv;
+          if (!battleDef.spar) {
+            for (const [key, points] of Object.entries(stats?.bondPoints || {})) bonds[key] += points;
+            earnBonds((survivors || []).map(unit => unit.name), 3);
+          }
           lastGoldEarned = stats?.goldEarned || 0;
           gold += lastGoldEarned;
           lastBattleStats = stats;
@@ -892,7 +1078,7 @@ const GAME = (() => {
             'Found: ' + (DATA.EQUIPMENT[key] || DATA.CONSUMABLES[key]).name + (count > 1 ? ' ×' + count : ''));
         }
         if (cb) cb(result, survivors, varAcc, inv, drops, stats);
-      }, difficulty, partyInventory);
+      }, difficulty, battleDef.spar ? {} : partyInventory, bonds);
       UI.fadeIn(300);
     }, 400);
   }
@@ -1104,7 +1290,7 @@ const GAME = (() => {
 
   let lastLoggedState = null;
   function update(dt) {
-    if (options.open) return;
+    if (options.open || UI.isWorldPanelOpen()) return;
     UI.updateFade(dt);
     if (UI.updateActBanner(dt)) return;
     UI.updateNotif(dt);
@@ -1171,9 +1357,8 @@ const GAME = (() => {
             checkWorldTrigger,
             party,
             actProgress,
-            storyFlags,
+            interactWithNpc,
             collectItem,
-            openShop,
             healAtShrine,
           });
         }
@@ -1236,13 +1421,13 @@ const GAME = (() => {
 
       case 'WORLD':
         try {
-          WORLD.draw(actProgress);
+          WORLD.draw(worldContext());
           UI.drawWorldHUD(party, WORLD.getLocationName(WORLD.getPlayerTile().tx, WORLD.getPlayerTile().ty, actProgress), actProgress);
           UI.drawParticles();
+          if (UI.isMenuOpen()) UI.drawMenu(party, inventory);
           UI.drawDialogue();
           UI.drawActBanner();
           UI.drawVictory();
-          if (UI.isMenuOpen()) UI.drawMenu(party, inventory);
           UI.drawNotif();
           UI.drawFade();
         } catch (err) {
@@ -1252,7 +1437,7 @@ const GAME = (() => {
 
       case 'SHOP':
         try {
-          WORLD.draw(actProgress);            // town visible behind the shop
+          WORLD.draw(worldContext());            // town visible behind the shop
           UI.drawShop();
           UI.drawNotif();
           UI.drawFade();
@@ -1272,7 +1457,7 @@ const GAME = (() => {
 
       case 'GAMEOVER':
         // Draw world as backdrop
-        WORLD.draw(actProgress);
+        WORLD.draw(worldContext());
         UI.drawGameOver();
         UI.drawFade();
         break;
@@ -1304,7 +1489,7 @@ const GAME = (() => {
     AUDIO.installUnlock('title');
     UI.setSaveCallback((slot) => saveGame(slot));
     UI.setBestiaryCallback(() => bestiary);
-    UI.setLoreCallback(() => DATA.unlockedLore(actProgress));
+    UI.setChronicleCallback(chronicleData);
     UI.startPrologue();
     requestAnimationFrame(loop);
   }

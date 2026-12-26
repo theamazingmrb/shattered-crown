@@ -27,7 +27,7 @@ A browser tactical-RPG built with **vanilla JavaScript + HTML5 Canvas**. No depe
   ```sh
   node tests/verify.mjs
   node tests/sim.mjs
-  for f in js/*.js; do node --check "$f"; done
+  for f in js/*.js sw.js; do node --check "$f" || exit; done
   ```
 - Drive the affected flow in a browser and watch the console. Check desktop keyboard and mouse and touch at 390×844 and 844×390. The `DATA` combat helpers (`counterMult`, `backAttackMult`, `isFlanked`, `adjacentAllies`, `getBanter`) are also callable from the console.
 - **Cache gotcha:** Chrome may keep running old JS even after reload / `location.reload(true)`. If a change doesn't take effect, use the no-cache server **and open a fresh tab**.
@@ -64,12 +64,19 @@ The battle model is an FFT/Fire-Emblem/Octopath-inspired fusion — **inspired b
 
 See `UPGRADE_PLAN.md` for the full phased plan and status.
 
+## Round 3 world systems
+
+- `DATA.FIELD_ACTIONS` and `DATA.SIDE_QUESTS` hold authored NPC encounters, rewards, and stable save keys. `DATA.resolveNpcDialogue` handles world reactions. Acts IV–VIII read shrine and Debt of Ash choices at the story trigger.
+- The NPC Action Card and the Chronicle’s Lore, Quests, and Bonds views use native dialog buttons over the Canvas. Keep the buttons at least 44 CSS px and test in both iPhone orientations. Use `UI.startDialogue` for narrative and campfire vignettes.
+- Spars and side battles run through `BATTLE.startBattle`. Optional defeats return to the world. Spars use a temporary Kael loadout with full HP and MP and leave campaign HP, wounds, and supplies intact. Completed rewards are claimed once.
+- Pairwise Bond totals belong to the campaign. Battle assist and adjacent-turn gains accumulate in the encounter snapshot and transfer on victory. The strongest adjacent Bond contributes rank bonuses on top of baseline positioning support. Rank 1 unlocks a vignette per pair.
+
 ## Conventions & gotchas
 
 - **Match the surrounding style.** Terse comments, IIFE modules, no semicolyphobia — mirror the file you're in.
 - Player battle sprites and the hand-coded portraits (Kael/Lyra/Theron/Sera) are bespoke — **do not** replace them with Kenney sprites. Enemy sprites use Kenney.
 - `main.js` historically had duplicate hoisted functions where the *second* declaration wins (a trap). If you see two `function foo`, the later one is live.
-- Battle-only state (Momentum, Stagger, Latent, intent) resets each encounter and belongs only in battle snapshots. Campaign Save v2.2 keeps party wounds and settings. Default-fill new fields for older saves.
+- Battle-only state (Momentum, Stagger, Latent, intent) resets each encounter and belongs only in battle snapshots. Campaign Save v2.3 keeps party wounds, settings, Field Action claims, side quests, Bond totals, and watched vignettes. Migrate v2.0–v2.2 through `DATA.normalizeSave`.
 - Banter (`DATA.getBanter(trigger, present)`) must be filtered by who's actually in the fight. Battle 1 is intentionally Kael-only.
 - Keep `README.md` (human-facing) and this file (agent-facing) in sync on the basics.
 

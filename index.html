@@ -30,6 +30,7 @@
         <button tabindex="-1" data-key="Tab" aria-label="Menu">☰</button>
       </div>
     </div>
+    <button id="chronicle-open" type="button" hidden>Chronicle</button>
     <button id="battle-pause" type="button" hidden aria-label="Pause battle">Ⅱ <span>Pause</span></button>
     <p id="rotate-hint" hidden>Rotate for a larger battlefield</p>
   </div>
@@ -52,6 +53,13 @@
       <button type="button" data-action="title">Return to Title</button>
     </section>
     <button id="done-settings" type="button" data-action="resume">Done</button>
+  </dialog>
+  <dialog id="world-panel" aria-labelledby="world-panel-title">
+    <header>
+      <h2 id="world-panel-title"></h2>
+      <button type="button" id="world-panel-close" aria-label="Close">×</button>
+    </header>
+    <div id="world-panel-content"></div>
   </dialog>
   <script src="js/data.js"></script>
   <script src="js/input.js"></script>

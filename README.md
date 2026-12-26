@@ -40,11 +40,21 @@ Ten years ago, the Starlight Crown shattered. Four shards scattered across the k
 
 ### Touch controls
 
-- Use the D-pad to walk, tap a tile to walk there, or tap an adjacent NPC to talk.
+- Use the D-pad to walk, tap a tile to walk there, or tap an NPC to walk up and talk.
 - Press **A** to interact or confirm, **B** to go back, and **☰** to open the menu. The **Wait** button ends the active ally's turn.
 - In battle, tap a highlighted tile to preview the move or attack. Tap it again or press **A** to confirm. Hold a unit for details.
 - Play in either orientation. Rotating to landscape gives the battlefield more room.
-- The **Chronicle** menu tab shows lore and character stories as you advance.
+- Open **Chronicle** from the party menu for **Lore**, **Quests**, and **Bonds**.
+
+### Field Actions and side stories
+
+Look for a gold **!** over side quest givers and **✧** over NPCs with an available Field Action. Open their Action Card by tapping the NPC or facing them and pressing **Enter**. Use **Up/Down**, **Enter**, and **Escape** to navigate the card with a keyboard.
+
+- **Kael** challenges veterans to non-lethal spars. Win to earn unique gear, Gold, and lore. You can try again after a loss.
+- **Lyra** scouts caches and pickpockets hidden items. **Theron** can secure a permanent 15% discount at each town shop or intimidate a guarded NPC into sharing supplies. **Sera** uncovers lore and bestiary weaknesses or inspires a healing gift.
+- **The Fallen Watch** begins with Sergeant Mara in Ember Village. **Echoes of the Glass Choir** begins with the scholar at Selvara’s ruins. **The Debt of Ash** begins with the Old Merchant after Act II. Your decision about the ledger changes who benefits, what you earn, and what people say later.
+- Bond points come from adjacent turns, combat assists, victories, Field Actions, and side quests. Rank 1 unlocks a campfire scene for each recruited pair. In combat, the strongest adjacent Bond grants an ATK/DEF bonus, with Crit/EVA at Rank 2 and extra Latent at Rank 3.
+- Save v2.3 stores Field Actions, side quests, Bonds, and watched vignettes. Save from the party menu to keep your progress. Saves from v2.0 through v2.2 still load.
 
 ### Verification
 
@@ -53,10 +63,10 @@ Run the dependency-free checks and JavaScript syntax gate from the project root.
 ```sh
 node tests/verify.mjs
 node tests/sim.mjs
-for f in js/*.js; do node --check "$f"; done
+for f in js/*.js sw.js; do node --check "$f" || exit; done
 ```
 
-The simulator drives all 12 battles through the in-game combat controls with a seeded tactical AI.
+The simulator drives all 12 original campaign encounters, including the tax collector, plus three side battles and two duels through the in-game combat controls with a seeded tactical AI.
 
 For browser playtesting, use the no-cache server in [AGENTS.md](./AGENTS.md) and open a fresh tab. Check desktop keyboard and mouse, then touch at 390×844 and 844×390.
 

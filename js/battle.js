@@ -46,6 +46,9 @@ const BATTLE = (() => {
 
   let floatingTexts    = [];
   let onBattleEnd      = null;
+  let canRetreat = false;
+  let sparEncounter = false;
+  let campaignBonds = {};
   let presentNames     = [];   // names of party members in the current battle (banter filter)
 
   let pulseT           = 0;
@@ -117,7 +120,7 @@ const BATTLE = (() => {
   let currentWeather = null; // For draw function
 
   // ── Setup ────────────────────────────────────────────────────
-  function startBattle(battleDef, partyState, cb, difficultyMode, consumables) {
+  function startBattle(battleDef, partyState, cb, difficultyMode, consumables, bonds) {
     units           = [];
     effects = [];
     battleTimers = [];
@@ -136,6 +139,9 @@ const BATTLE = (() => {
     battleLabel     = battleDef.label;
     waterTiles      = (battleDef.terrain || []).filter(tile => tile.type === 'water');
     onBattleEnd     = cb;
+    sparEncounter = !!battleDef.spar;
+    canRetreat = sparEncounter || !!battleDef.retreat;
+    campaignBonds = { ...bonds };
     battleTurnCount = 0;
     globalTurn      = 0;
     nightBonus      = battleDef.nightBonus || false;
@@ -163,6 +169,7 @@ const BATTLE = (() => {
       enemiesSeen: [],
       enemiesKilled: {},
       weaknessesFound: {},
+      bondPoints: {},
     };
     battleLog = []; // Reset battle log
     weather = battleDef.weather || null;
@@ -505,7 +512,9 @@ const BATTLE = (() => {
   function update(dt, speed = 1) {
     if (phase === 'defeat') {
       if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ') || INPUT.consumeClick()) {
-        if (onBattleEnd) onBattleEnd('defeat', null, false, null, null, battleStats);
+        const finish = onBattleEnd;
+        onBattleEnd = null;
+        finish?.('defeat', null, false, null, null, battleStats);
       }
       return;
     }
@@ -796,7 +805,12 @@ const BATTLE = (() => {
     selectedSkillKey = null;
     selectedItemKey  = null;
     const cu = currentUnit();
-    if (cu) cu.hasActedThisRound = true;
+    if (cu) {
+      cu.hasActedThisRound = true;
+      for (const ally of adjacentPartners(cu)) recordBondAssist(cu, ally);
+      const latent = adjacentBondBonus(cu).latent;
+      if (latent) gainLatent(cu, latent);
+    }
     phase = 'init';
     advanceCT();
   }
@@ -839,6 +853,7 @@ const BATTLE = (() => {
     // Apply effects
     if (item.healHp && target) {
       const amt = Math.min(item.healHp, target.maxHp - target.hp);
+      if (amt > 0) recordBondAssist(user, target, 2);
       target.hp += amt;
       addFloat(target, `+${amt} HP`, '#44ff88');
       UI.spawnParticles(target.col * CELL + GRID_X + CELL/2, target.row * CELL + GRID_Y + CELL/2, 'heal', 8);
@@ -1080,7 +1095,7 @@ const BATTLE = (() => {
           }
           let dmg = calcPhysDmg(caster, target, mult, tBonus);
           // Crit
-          if (Math.random() * 100 < 5 + (caster.luck || 0) / 10) {
+          if (Math.random() * 100 < 5 + (caster.luck || 0) / 10 + adjacentBondBonus(caster).crit) {
             dmg = Math.floor(dmg * 1.5);
             addFloatXY(targetCol*CELL+GRID_X+CELL/2-14, targetRow*CELL+GRID_Y+CELL/2-30, 'CRIT!', '#ffff44');
             hitStop(70); flashBang('#ffffaa', 0.3); UI.screenShake(5, 4);
@@ -1180,6 +1195,7 @@ const BATTLE = (() => {
           for (const u of units) {
             if (!u.dead && u.isPlayer === caster.isPlayer) {
               const amt = Math.floor((sk.healBase + caster.mag) * boostMult);
+              if (u.hp < u.maxHp) recordBondAssist(caster, u, 2);
               u.hp = Math.min(u.maxHp, u.hp + amt);
               totalHealed += amt;
               addFloat(u, `+${amt}`, '#44ff88');
@@ -1191,6 +1207,7 @@ const BATTLE = (() => {
           const target = getUnitAt(targetCol, targetRow);
           if (target) {
             const amt = Math.floor((sk.healBase + caster.mag) * boostMult);
+            if (target.hp < target.maxHp) recordBondAssist(caster, target, 2);
             target.hp = Math.min(target.maxHp, target.hp + amt);
             addFloat(target, `+${amt}`, '#44ff88');
             UI.spawnParticles(GRID_X+target.col*CELL+CELL/2, GRID_Y+target.row*CELL+CELL/2, 'heal', 8);
@@ -1457,15 +1474,35 @@ const BATTLE = (() => {
   }
 
   // ── Damage calculation ───────────────────────────────────────
+  function adjacentPartners(unit) {
+    return unit.isPlayer && !unit.dead ? units.filter(ally => ally.isPlayer && !ally.dead &&
+      Math.abs(unit.col - ally.col) + Math.abs(unit.row - ally.row) === 1) : [];
+  }
+
+  function adjacentBondBonus(unit) {
+    let strongest = DATA.getBondBonus();
+    for (const ally of adjacentPartners(unit)) {
+      const bonus = DATA.getBondBonus(unit, ally, campaignBonds);
+      if (bonus.atk > strongest.atk) strongest = bonus;
+    }
+    return strongest;
+  }
+
+  function recordBondAssist(unit, ally, points = 1) {
+    if (!unit.isPlayer || !ally.isPlayer) return;
+    const key = DATA.getBondKey(unit, ally);
+    if (key) battleStats.bondPoints[key] = Math.min(8, (battleStats.bondPoints[key] || 0) + points);
+  }
+
   function getBuffedStat(unit, stat) {
     let val = unit[stat] || 0;
     for (const b of unit.buffs) {
       if (b.stat === stat) val = Math.floor(val * b.mult);
     }
     // Support Bond (Phase 1b): each adjacent ally shores up DEF (+8%, cap +24%).
-    if (stat === 'def') {
-      const allies = Math.min(3, DATA.adjacentAllies(unit, units));
-      if (allies > 0) val = Math.floor(val * (1 + 0.08 * allies));
+    if (stat === 'def' || stat === 'atk') {
+      const support = stat === 'def' ? 8 * Math.min(3, DATA.adjacentAllies(unit, units)) : 0;
+      val = Math.floor(val * (100 + support + adjacentBondBonus(unit)[stat]) / 100);
     }
     return Math.max(0, val);
   }
@@ -1588,7 +1625,7 @@ const BATTLE = (() => {
     const status = target.statusEffects.find(e => e.type === 'evasion');
     return terrainEvasion(target.col, target.row) + (target.evasionBonus || 0)
       + (status ? status.val || 40 : 0) + (nightBonus && !target.isPlayer ? 10 : 0)
-      + Math.min(3, DATA.adjacentAllies(target, units)) * 3;
+      + Math.min(3, DATA.adjacentAllies(target, units)) * 3 + adjacentBondBonus(target).eva;
   }
 
   function applyHit(caster, target, dmg, sk, dmgType, boost = 0) {
@@ -1615,6 +1652,7 @@ const BATTLE = (() => {
       addFloat(target, 'SHIELD!', '#4488ff');
     }
     if (mods.guard) {
+      if (result.absorbed > 0) recordBondAssist(mods.guard, target, 2);
       applyRawDamage(mods.guard, result.absorbed);
       addFloat(mods.guard, `-${result.absorbed} (guard)`, '#4488ff');
     }
@@ -2036,6 +2074,7 @@ const BATTLE = (() => {
       units._theronReinforceUnit = data.reinforcement;
       battleInventory = data.battleInventory;
       battleStats = data.battleStats;
+      battleStats.bondPoints ||= {};
       battleLog = data.battleLog;
       currentUnitIdx = data.currentUnitIdx;
       difficulty = data.difficulty;
@@ -3260,10 +3299,11 @@ const BATTLE = (() => {
     ctx.textAlign='center'; ctx.textBaseline='middle';
     ctx.fillStyle='#cc2222'; ctx.font='bold 52px Georgia';
     ctx.shadowColor='#ff0000'; ctx.shadowBlur=40;
-    ctx.fillText('DEFEATED', 450, 260);
+    ctx.fillText(sparEncounter ? 'BOUT ENDED' : 'DEFEATED', 450, 260);
     ctx.shadowBlur=0;
     ctx.fillStyle='#ffffff'; ctx.font='18px Georgia';
-    ctx.fillText(INPUT.isTouch() ? 'Tap or press Enter to retry' : 'Press Space / Enter to retry', 450, 324);
+    ctx.fillText(canRetreat ? 'Tap or press Enter to return' :
+      INPUT.isTouch() ? 'Tap or press Enter to retry' : 'Press Space / Enter to retry', 450, 324);
     ctx.textAlign='left'; ctx.textBaseline='top';
   }
 

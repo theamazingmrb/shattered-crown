@@ -95,16 +95,21 @@ const DATA = (() => {
       lines:["We pretend one of us is the hero who'll save the king! I always win."],
       actMin:0, actMax:99 },
 
+    { tx:6, ty:8, name:'Watch Sergeant Mara', color:'#d7aa73', id:'emberVeteran', actMin:1,
+      lines:["I buried the watch beside the orchard wall. Their banner is still out there."] },
+    { tx:5, ty:9, name:'Ember Provisioner', color:'#e0b060', id:'emberShop', actMin:1,
+      shop:{ stock:['hp_potion','mp_potion','antidote','sunflare_vial'] } },
+
     // Road / general
     { tx:10, ty:5,  name:'Refugee', color:'#ccbbaa', portrait:'none',
       lines:["I heard there are food stores in Selvara for those of us who lost our homes. Lord Aldric closed the castle depots.",
               "The roads are dangerous. Please... be careful."],
       actMin:1, actMax:99 },
-    { tx:15, ty:5,  name:'Wounded Soldier', color:'#aaaacc', portrait:'none',
+    { tx:15, ty:5,  name:'Wounded Soldier', color:'#aaaacc', portrait:'none', id:'woundedSoldier',
       lines:["They made us patrol villages for 'suspicious activity'. I didn't sign up to silence farmers. I ran.",
               "If you're heading to the castle... watch yourself. Aldric's inquisitors are everywhere now."],
       actMin:2, actMax:99 },
-    { tx:17, ty:5,  name:'Old Merchant', color:'#ddcc88', portrait:'none',
+    { tx:17, ty:5,  name:'Old Merchant', color:'#ddcc88', portrait:'none', id:'oldMerchant',
       lines:["Used to be you could travel the whole kingdom in a week without trouble. Now every road has someone charging tolls for 'protection'.",
               "Mark my words — whatever's happening started the night that Crown shattered."],
       actMin:1, actMax:99 },
@@ -114,11 +119,11 @@ const DATA = (() => {
       lines:["Welcome to Selvara, traveler. Everyone wears a mask here — old custom. Protects trade secrets.",
               "Information? That has a price. Help me recover what was stolen from my warehouse, and I'll help you."],
       actMin:3, actMax:99, id:'maskmaker' },
-    { tx:27, ty:8,  name:'Scarred Veteran', color:'#888899', portrait:'none',
+    { tx:27, ty:8,  name:'Scarred Veteran', color:'#888899', portrait:'none', id:'scarredVeteran',
       lines:["I know Lyra. She saved my unit in the Eastern passes. She's with you? Good.",
               "Word of advice: a masked woman has been dropping things 'by accident' near travelers heading east. She's testing you."],
       actMin:3, actMax:99 },
-    { tx:25, ty:8,  name:"Lyra's Contact", color:'#aa44ff', portrait:'none',
+    { tx:25, ty:8,  name:"Lyra's Contact", color:'#aa44ff', portrait:'none', id:'lyraContact',
       lines:["Tell Lyra the network is still running. Southern route's compromised — Aldric's men took the bridge.",
               "Eastern passage through the ruins is clear though. The Undercity is waiting for the right moment."],
       actMin:3, actMax:99 },
@@ -136,7 +141,7 @@ const DATA = (() => {
                     'thievesBelt','forestShardAmulet'] } },
 
     // Ruins
-    { tx:25, ty:9,  name:'Ghost of a Scholar', color:'#8888cc', portrait:'none',
+    { tx:25, ty:9,  name:'Ghost of a Scholar', color:'#8888cc', portrait:'none', id:'ruinScholar',
       lines:["The ruins here were a library once. Before Aldric burned it.",
               "They burned it because it contained records. About the Crown. About who built it, and why.",
               "The truth is still in the stones if you know how to read them."],
@@ -163,7 +168,7 @@ const DATA = (() => {
       actMin:2, actMax:99 },
 
     // Extended world NPCs — additional lore and flavor
-    { tx:8,  ty:10, name:'Forest Hermit', color:'#558855', portrait:'none',
+    { tx:8,  ty:10, name:'Forest Hermit', color:'#558855', portrait:'none', id:'forestHermit',
       lines:["I've lived in this forest forty years. It started changing six years ago. Slowly at first.",
               "Animals moving wrong. Plants growing toward things they shouldn't be able to see.",
               "Someone is siphoning energy from this place. Not taking it — feeding it back corrupted."],
@@ -288,6 +293,14 @@ const DATA = (() => {
 
   // ── Equipment definitions ────────────────────────────────────
   const EQUIPMENT = {
+    watchblade:     { name:'Orchard Watchblade', slot:'weapon', chars:['Kael'], atk:6, def:2, desc:'+6 ATK +2 DEF' },
+    brassVow:       { name:'Brass Vow', slot:'accessory', def:2, maxHp:6, desc:'+2 DEF +6 HP' },
+    passMedal:      { name:'Eastern Pass Medal', slot:'accessory', atk:3, spd:2, desc:'+3 ATK +2 SPD' },
+    choirGlass:     { name:'Choirglass Lens', slot:'accessory', mag:6, maxMp:5, desc:'+6 MAG +5 MP' },
+    ferrymanKnot:   { name:"Ferryman's Knot", slot:'accessory', spd:2, maxHp:8, desc:'+2 SPD +8 HP' },
+    ashWrit:        { name:'Ash Court Writ', slot:'accessory', def:3, luck:3, desc:'+3 DEF +3 LUCK' },
+    hollowCoin:     { name:'Hollow Coin', slot:'accessory', spd:2, luck:4, desc:'+2 SPD +4 LUCK' },
+
     // Weapons
     ironSword:         { name:'Iron Sword',       slot:'weapon', chars:['Kael'],           atk:3,  desc:'+3 ATK' },
     knightSword:       { name:"Knight's Sword",   slot:'weapon', chars:['Kael'],           atk:7,  desc:'+7 ATK' },
@@ -659,6 +672,14 @@ const DATA = (() => {
       reviveTriggered: false,
     },
   };
+
+  Object.assign(ENEMY_TEMPLATES, {
+    mara: { ...ENEMY_TEMPLATES.bandit, name:'Sergeant Mara', maxHp:42, atk:10, def:5, gold:0, drops:[] },
+    easternVeteran: { ...ENEMY_TEMPLATES.enforcer, name:'Eastern Pass Veteran', maxHp:64, atk:14, def:9, gold:0, drops:[] },
+    bannerThief: { ...ENEMY_TEMPLATES.bandit, name:'Banner Thief', maxHp:38 },
+    glassSentinel: { ...ENEMY_TEMPLATES.shardGuardian, name:'Glass Sentinel', maxHp:78 },
+    smugglerFactor: { ...ENEMY_TEMPLATES.corruptCollect, name:'Ash Factor', maxHp:84 },
+  });
 
   // Phase 3a economy: gold dropped on kill, derived from toughness so it scales
   // across the game and new enemies auto-value. Bosses pay a premium. A manual
@@ -1046,6 +1067,266 @@ const DATA = (() => {
   };
 
   // ── Story dialogues ──────────────────────────────────────────
+  Object.assign(BATTLES, {
+    sparMara: {
+      id:'sparMara', label:'Orchard Practice Ring', background:'village', optional:true, spar:true,
+      partyOverride:['kael'], enemies:[{ key:'mara', col:7, row:3 }],
+      terrain:[{col:4,row:2,type:'forest'},{col:4,row:4,type:'forest'}],
+    },
+    sparEastern: {
+      id:'sparEastern', label:'Eastern Pass Bout', background:'selvara', optional:true, spar:true,
+      partyOverride:['kael'], enemies:[{ key:'easternVeteran', col:7, row:3 }],
+      terrain:[{col:4,row:3,type:'elevated'},{col:5,row:3,type:'elevated'}],
+    },
+    sideWatch: {
+      id:'sideWatch', label:'The Orchard Wall', background:'village', optional:true, retreat:true, expReward:20,
+      enemies:[{key:'bannerThief',col:7,row:2},{key:'bannerThief',col:8,row:4}],
+      terrain:[{col:5,row:2,type:'forest'},{col:5,row:3,type:'forest'},{col:6,row:4,type:'water'}],
+    },
+    sideChoir: {
+      id:'sideChoir', label:'The Listening Vault', background:'vault_cracking', optional:true, retreat:true, expReward:35,
+      enemies:[{key:'glassSentinel',col:7,row:1},{key:'glassSentinel',col:7,row:5},{key:'wraith',col:9,row:3}],
+      terrain:[{col:5,row:1,type:'elevated'},{col:5,row:5,type:'elevated'},{col:6,row:3,type:'ruins'}],
+    },
+    sideDebt: {
+      id:'sideDebt', label:'The Ash Landing', background:'selvara', optional:true, retreat:true, expReward:28,
+      enemies:[{key:'taxGuard',col:7,row:2},{key:'smugglerFactor',col:9,row:3},{key:'taxGuard',col:7,row:4}],
+      terrain:[{col:5,row:1,type:'water'},{col:5,row:2,type:'water'},{col:5,row:4,type:'water'},
+        {col:5,row:5,type:'water'},{col:6,row:3,type:'elevated'}],
+    },
+  });
+
+  // Stable action keys double as the one-time reward claim in campaign saves.
+  const FIELD_ACTIONS = {
+    'emberVeteran-challenge': { npc:'emberVeteran', member:'kael', label:'Challenge · Spar',
+      battle:'sparMara', line:"Blunted steel. First to a knee buys the other a drink.",
+      defeat:"Good. Now you know what your feet do when you're tired. Come back tomorrow, or in five minutes.",
+      victory:"You stopped your blade before I asked. That's watch work. Wear my pin.",
+      reward:{ items:['brassVow'], gold:35, lore:'orchardRules', bond:4 } },
+    'scarredVeteran-challenge': { npc:'scarredVeteran', member:'kael', label:'Challenge · Spar',
+      battle:'sparEastern', line:"No tricks from your friend with the knives. Just the two of us.",
+      defeat:"I wasn't ready on my first day at the pass, either. Catch your breath. I'll be here.",
+      victory:"It took Lyra half a day to get us out of that pass. You fight like someone she'd go back for.",
+      reward:{ items:['passMedal'], gold:65, lore:'easternPass', bond:4 } },
+    'oldMerchant-scout': { npc:'oldMerchant', member:'lyra', label:'Scout',
+      line:"Those wheel marks are mine. Look under the split axle. I owe you a finder's fee for keeping it quiet.",
+      reward:{ items:['hp_potion','sunflare_vial'], gold:30, bond:3 } },
+    'lyraContact-pickpocket': { npc:'lyraContact', member:'lyra', label:'Pickpocket',
+      line:"You lifted the hollow coin? Good. The new couriers all miss that pocket. Keep it.",
+      reward:{ items:['hollowCoin'], bond:3 } },
+    'emberShop-barter': { npc:'emberShop', member:'theron', label:'Barter',
+      line:"That is a better inventory system. Fine, fifteen percent off while you're in town. Bring back my chalk.",
+      reward:{ discount:true, bond:3 } },
+    'selvaraShop-barter': { npc:'selvaraShop', member:'theron', label:'Barter',
+      line:"You found the doubled freight charge. Fifteen percent off every purchase here if you leave me the figures.",
+      reward:{ discount:true, bond:3 } },
+    'woundedSoldier-intimidate': { npc:'woundedSoldier', member:'theron', label:'Intimidate',
+      line:"All right. The captain kept another supply cache. Take these, and keep my name out of the report.",
+      reward:{ items:['phoenix_ash','mp_potion'], lore:'patrolLedger', bond:3 } },
+    'ruinScholar-inquire': { npc:'ruinScholar', member:'sera', label:'Inquire',
+      line:"The sentinels listen for light. The Crown-makers put that flaw in them so a lamplighter could pass.",
+      reward:{ lore:'lamplighters', weaknesses:['glassSentinel','wraith'], bond:3 } },
+    'forestHermit-inspire': { npc:'forestHermit', member:'sera', label:'Inspire',
+      line:"I've let the kettle sit cold for months. Sit down, healer. I'll brew enough for all of you.",
+      reward:{ items:['elixir'], heal:true, bond:3 } },
+  };
+
+  const SIDE_QUESTS = {
+    fallenWatch: {
+      npc:'emberVeteran', title:'The Fallen Watch', battle:'sideWatch',
+      summary:'Recover the Ember Watch banner from the thieves at the orchard wall.',
+      offer:["The men who cut our banner down use it to wrap stolen silver. It has every watch member's name stitched into the hem.",
+        "They'll be counting their haul by the orchard wall. Bring the cloth back, even if there's nothing left but the names."],
+      victory:["The names are still here. Look, that's your father's stitching. He couldn't make two letters the same size.",
+        "I'll hang it outside the sanctuary. The sword is yours. Your father always said a watchblade belonged out on the road."],
+      reward:{ items:['watchblade'], gold:55, lore:'watchBanner', bond:6 },
+    },
+    glassChoir: {
+      npc:'ruinScholar', title:'Echoes of the Glass Choir', battle:'sideChoir',
+      summary:'Enter the listening vault and retrieve a relic from the Glass Choir.',
+      offer:["I catalogued voices here. The glass could remember a question for a hundred years, right down to the catch in your throat.",
+        "The sentinels still guard our last recording. If you reach it, bring the glass up into the daylight. I want to hear who we were."],
+      victory:["That's my apprentice laughing. I remember asking her to read the inscription properly.",
+        "Keep the lens. If another library falls, take somebody's voice with you."],
+      reward:{ items:['choirGlass'], gold:65, lore:'choirRecording', bond:6 },
+    },
+    debtOfAsh: {
+      npc:'oldMerchant', title:'The Debt of Ash', battle:'sideDebt', actMin:2,
+      summary:'Break the Ash Factor’s hold on the river route and decide who gets the ledger.',
+      offer:["The Ash Factor moves grain by night. He feeds families the crown struck from its rolls, then charges them a debt their children inherit.",
+        "His ledger could hang him, but it names the ferrymen who brought people out. Drive his crew off the landing. Before you go, tell me what you'll do with the book."],
+      choices:{
+        expose:{ label:'Give the ledger to the magistrate',
+          consequence:'End the debts in court. The ferrymen will have to answer for their part.',
+          victory:["The court has voided every debt in the book. It also impounded the ferries. We'll have to feed people by road for a while."],
+          reaction:"Every debt is struck off. The magistrate still won't tell me when he'll release the boats.",
+          reward:{ items:['ashWrit'], gold:110, lore:'ashTrial', bond:6 } },
+        protect:{ label:'Burn the names and protect the ferrymen',
+          consequence:'Keep the river route open. The case against the Factor weakens.',
+          victory:["I watched the names burn. The ferries are running, and the families will eat tonight. The Factor slipped away before dawn."],
+          reaction:"Another boat got through last night. We still watch the road for the Factor.",
+          reward:{ items:['ferrymanKnot','elixir'], gold:45, lore:'ashFerries', bond:8 } },
+      },
+    },
+  };
+
+  const SECRET_LORE = {
+    orchardRules: { title:'The Orchard Ring', text:'Ember watch recruits learned to call a halt the instant a partner dropped their guard. The rule outlasted the watch.' },
+    easternPass: { title:'The Eastern Pass', text:'Lyra guided a stranded unit down the pass by tying strips of her coat to the safe footholds. The soldiers kept the strips.' },
+    patrolLedger: { title:'The Second Ledger', text:'A confiscation ledger lists salt, blankets, and medicine. None of it reached the garrison it was billed to.' },
+    lamplighters: { title:'A Lamplighter’s Key', text:'The Glass Choir built a light vulnerability into its sentinels so the night crew could repair them without a royal escort.' },
+    watchBanner: { title:'The Names in the Hem', text:'The Ember Watch stitched the names of its dead out of sight, where the bearer’s hand would brush them on the march.' },
+    choirRecording: { title:'The Last Recording', text:'The voice in the glass belongs to an apprentice reading the library oath. Halfway through, someone drops a ladder and she laughs.' },
+    ashTrial: { title:'The Ash Court Record', text:'The court canceled the hereditary debts. Its clerks copied the ferrymen’s names into a separate book and locked it away.' },
+    ashFerries: { title:'The Unnamed Boats', text:'Families along the river now pay the ferrymen in bread or labor when they can. The old debt ledger is ash.' },
+  };
+
+  const BOND_VIGNETTES = {
+    'kael-lyra': { title:'A Spare Button', lines:[
+      ['lyra',"You've been sewing that button on for an hour."], ['kael',"It's my father's coat."],
+      ['lyra',"Then let me show you a knot that stays. My mother used it on smuggling pockets."],
+      ['kael',"Will it hold?"], ['lyra',"I wouldn't have told you where I learned it if it didn't."],
+    ] },
+    'kael-theron': { title:'The First Watch', lines:[
+      ['theron',"You took my watch again."], ['kael',"You were talking in your sleep. Something about fractions."],
+      ['theron',"I was dividing the rations."], ['kael',"Then you were working. Sit with me a while."],
+    ] },
+    'kael-sera': { title:'Clean Linen', lines:[
+      ['sera',"You can stop saying it's a scratch. I'm already holding the needle."],
+      ['kael',"My father used to count the stitches aloud."], ['sera',"Would you like me to count?"],
+      ['kael',"Just talk about something ordinary."], ['sera',"All right. When we get home, I want a kitchen with two windows."],
+    ] },
+    'lyra-theron': { title:'A Rigged Game', lines:[
+      ['lyra',"Four crowns says you can't tell which cup it's under."], ['theron',"It's in your sleeve."],
+      ['lyra',"Look at that. You finally stopped watching the cups."], ['theron',"And you've finally put down four actual crowns."],
+    ] },
+    'lyra-sera': { title:'The Good Apricots', lines:[
+      ['sera',"You left the good apricots in my pack."], ['lyra',"Those were supposed to be a secret."],
+      ['sera',"Then I'll say nothing about the one I saved for you."], ['lyra',"Good. It would ruin my reputation."],
+    ] },
+    'theron-sera': { title:'Cold Tea', lines:[
+      ['theron',"Did you drink the tea I left?"], ['sera',"It was cold before I had a free hand."],
+      ['theron',"I'll warm it. What was I supposed to say to the patient?"], ['sera',"Exactly what you said. Stay as long as you like."],
+    ] },
+  };
+  const BOND_THRESHOLDS = [0, 10, 25, 50];
+  const BOND_BONUSES = [
+    { atk:0, def:0, crit:0, eva:0, latent:0 },
+    { atk:8, def:8, crit:0, eva:0, latent:0 },
+    { atk:12, def:12, crit:8, eva:8, latent:0 },
+    { atk:15, def:15, crit:12, eva:12, latent:3 },
+  ];
+
+  function characterLine(key, text) {
+    const { name, color } = CHAR_TEMPLATES[key];
+    return { name, color, portrait:key, text };
+  }
+
+  function npcLine(npc, text) {
+    return { name:npc.name, color:npc.color, portrait:npc.portrait || 'none', text };
+  }
+
+  function getBondKey(unitA, unitB) {
+    const a = unitA?.name?.toLowerCase();
+    const b = unitB?.name?.toLowerCase();
+    const forward = a + '-' + b;
+    const reverse = b + '-' + a;
+    if (Object.hasOwn(BOND_VIGNETTES, forward)) return forward;
+    return Object.hasOwn(BOND_VIGNETTES, reverse) ? reverse : null;
+  }
+
+  function getBondRank(points) {
+    const [, rankOne, rankTwo, rankThree] = BOND_THRESHOLDS;
+    return points >= rankThree ? 3 : points >= rankTwo ? 2 : points >= rankOne ? 1 : 0;
+  }
+
+  function getBondBonus(unitA, unitB, bonds) {
+    const key = getBondKey(unitA, unitB);
+    return BOND_BONUSES[getBondRank(key ? bonds?.[key] : 0)];
+  }
+
+  function npcOptions(npc, ctx) {
+    if (!npc.id) return { fields:[], quest:null };
+    const fields = Object.entries(FIELD_ACTIONS).filter(([, action]) => action.npc === npc.id)
+      .map(([id, action]) => ({ id, ...action, status:ctx.fieldActionsDone?.[id] ? 'completed' :
+        ctx.partyNames?.includes(CHAR_TEMPLATES[action.member].name) ? 'available' : 'locked' }));
+    const entry = Object.entries(SIDE_QUESTS).find(([, quest]) => quest.npc === npc.id);
+    const quest = entry && ctx.actProgress >= (entry[1].actMin || 0)
+      ? { id:entry[0], ...entry[1], status:ctx.sideQuests?.[entry[0]]?.status || 'available' } : null;
+    return { fields, quest };
+  }
+
+  function fieldActionClaim(id, done) {
+    return Object.hasOwn(FIELD_ACTIONS, id) && done?.[id] !== true ? FIELD_ACTIONS[id].reward : null;
+  }
+
+  function shopDiscount(npcId, done) {
+    return FIELD_ACTIONS[npcId + '-barter']?.reward.discount && done?.[npcId + '-barter'] === true ? 15 : 0;
+  }
+
+  function shopBuyPrice(price, npcId, done) {
+    return Math.ceil(price * (100 - shopDiscount(npcId, done)) / 100);
+  }
+
+  function resolveQuestChoice(id, choice) {
+    const quest = Object.hasOwn(SIDE_QUESTS, id) && SIDE_QUESTS[id];
+    if (!quest) return null;
+    if (!quest.choices) return choice === undefined ? quest : null;
+    return Object.hasOwn(quest.choices, choice) ? quest.choices[choice] : null;
+  }
+
+  function resolveNpcDialogue(npc, ctx) {
+    const offering = STORY.shrineOfferingReactions[ctx.storyFlags?.shrineOffering];
+    const lines = (npc.lines || (npc.text ? [npc.text] : [])).map((line, i) =>
+      offering && i === npc.shrineOfferingLine ? offering.npc : line);
+    const { fields, quest } = npcOptions(npc, ctx);
+    if (npc.id === 'scarredVeteran' && !ctx.partyNames?.includes('Lyra')) {
+      lines.splice(0, 1, "I owe my life to a scout named Lyra. If you see her, tell her my unit made it home.");
+    }
+    if (npc.id === 'emberVeteran' && ctx.actProgress >= 7) lines.push("They say the king can speak again. Good. I've got some names for him to hear.");
+    if (npc.id === 'woundedSoldier' && ctx.partyNames?.includes('Theron')) lines.push("Theron, I remember your lectures. They didn't tell us why the academy shut your classroom.");
+    if (npc.id === 'oldMerchant') {
+      const echo = resolveQuestChoice('debtOfAsh', ctx.storyFlags?.debtOfAsh);
+      if (quest?.status === 'completed' && echo) lines.push(echo.reaction);
+      else if (echo) lines.push("The landing is still in the Factor's hands. I'll hold you to what we agreed.");
+    }
+    if (npc.id === 'emberVeteran' && quest?.status === 'completed') lines.push("Listen. The banner snaps in the wind again.");
+    if (npc.id === 'ruinScholar' && quest?.status === 'completed') lines.push("I heard her laugh again. I think I can leave the door unlocked now.");
+    if (fields.some(action => action.status === 'completed') && npc.shop) lines.push("Our agreement still stands. Fifteen percent off your purchases.");
+    if (npc.id === 'forestHermit' && ctx.fieldActionsDone?.['forestHermit-inspire']) lines.push("The kettle's on again. I started inviting the neighbors.");
+    return lines.map(text => npcLine(npc, text));
+  }
+
+  const CHOICE_ECHOES = {
+    4: { expose:"The river ferries are impounded. If the guild wants our help, it can start by moving grain by road.",
+         protect:"The ferries are still moving grain. Keep their names out of anything the guild puts in writing.",
+         candle:"I saw a light in a window at the gate. For a moment I thought I was back at the shrine.",
+         stone:"Someone's stacked white stones outside the gate. I wonder who they're waiting for." },
+    5: { expose:"Mark the road around the impounded ferries. It’s the only way grain will get through this week.",
+         protect:"Leave the Ash landing off the map. The families using those boats have enough people looking for them.",
+         candle:"Mark the shrine on this map. People are following the candlelight off the road.",
+         stone:"Mark the shrine here. The white stones make it easy to find, even without a lantern." },
+    6: { expose:"The Ash ledger will be read in court. Let's make sure there are witnesses here, too.",
+         protect:"The ferrymen are still getting people out. We may need that route again.",
+         candle:"Keep one lantern lit for the people coming behind us.",
+         stone:"Leave a white stone by the turn so the others can tell where we went." },
+    7: { expose:"If the king wakes, I want him to hear what the ferrymen were asked to risk.",
+         protect:"If the king wakes, I want him to know why some people had to break his laws to eat.",
+         candle:"I lit a candle because I couldn't help the dead. I can help him.",
+         stone:"I left a stone for someone I couldn't bring home. This time we have a chance." },
+    8: { expose:"There's a court record now, Aldric. The families you erased have names again.",
+         protect:"The boats are still running, Aldric. People are feeding each other without your permission.",
+         candle:"There are lights in windows you ordered shuttered, Aldric. I've seen them.",
+         stone:"There are stones at the shrine for people you struck from the rolls, Aldric. We know their names." },
+  };
+
+  function choiceEcho(act, flags, sideQuests) {
+    const echoes = CHOICE_ECHOES[act];
+    const debt = sideQuests?.debtOfAsh?.status === 'completed' && flags?.debtOfAsh;
+    const text = echoes?.[debt] || echoes?.[flags?.shrineOffering];
+    return text ? characterLine('kael', text) : null;
+  }
+
   const STORY = {
 
     // ── PROLOGUE ────────────────────────────────────────────────
@@ -1997,7 +2278,7 @@ const DATA = (() => {
     return pool[Math.floor(Math.random() * pool.length)];
   }
 
-  function unlockedLore(actProgress) {
+  function unlockedLore(actProgress, fieldActionsDone, sideQuests) {
     const loreActs = [0, 2, 3, 5, 1, 3, 6, 4, 8, 7, 6, 9];
     const entries = STORY.loreEntries.map((text, i) => ({
       title: 'Valdris Lore', text, act: loreActs[i] ?? 12,
@@ -2008,7 +2289,15 @@ const DATA = (() => {
         entries.push({ title: CHAR_TEMPLATES[key].name, text, act: joins[key] + i * 3 });
       });
     }
-    return entries.filter(entry => entry.act <= actProgress).sort((a, b) => a.act - b.act);
+    const secrets = [];
+    for (const [id, { reward }] of Object.entries(FIELD_ACTIONS)) {
+      if (fieldActionsDone?.[id] && reward.lore) secrets.push(SECRET_LORE[reward.lore]);
+    }
+    for (const [id, quest] of Object.entries(sideQuests || {})) {
+      const reward = resolveQuestChoice(id, quest.choice)?.reward;
+      if (quest.status === 'completed' && reward?.lore) secrets.push(SECRET_LORE[reward.lore]);
+    }
+    return [...entries.filter(entry => entry.act <= actProgress).sort((a, b) => a.act - b.act), ...secrets];
   }
 
   function enemyThreatCells(skill, origin, target, cols, rows) {
@@ -2080,9 +2369,21 @@ const DATA = (() => {
         wounded: entry.wounded === true,
       });
     }
-    const offering = record(src.storyFlags).shrineOffering;
+    const { shrineOffering, debtOfAsh } = record(src.storyFlags);
+    const storyFlags = {};
+    if (['candle', 'stone'].includes(shrineOffering)) storyFlags.shrineOffering = shrineOffering;
+    if (resolveQuestChoice('debtOfAsh', debtOfAsh)) storyFlags.debtOfAsh = debtOfAsh;
+    const sideQuests = {};
+    for (const [id, value] of Object.entries(record(src.sideQuests))) {
+      const { status, choice } = record(value);
+      if (!['active', 'completed'].includes(status) || !resolveQuestChoice(id, choice)) continue;
+      sideQuests[id] = choice === undefined ? { status } : { status, choice };
+    }
+    if (sideQuests.debtOfAsh) storyFlags.debtOfAsh = sideQuests.debtOfAsh.choice;
+    const trueKeys = (values, definitions) => Object.fromEntries(Object.keys(definitions)
+      .filter(id => record(values)[id] === true).map(id => [id, true]));
     return {
-      version: '2.2',
+      version: '2.3',
       savedAt: number(src.savedAt, 0),
       gold: number(src.gold, 0),
       actProgress: number(src.actProgress, 0),
@@ -2105,7 +2406,10 @@ const DATA = (() => {
         })),
       collectedChests: Object.fromEntries(CHESTS.filter(chest => record(src.collectedChests)[chest.id] === true)
         .map(chest => [chest.id, true])),
-      storyFlags: ['candle', 'stone'].includes(offering) ? { shrineOffering: offering } : {},
+      storyFlags, sideQuests,
+      fieldActionsDone: trueKeys(src.fieldActionsDone, FIELD_ACTIONS),
+      bonds: Object.fromEntries(Object.keys(BOND_VIGNETTES).map(key => [key, Math.floor(number(record(src.bonds)[key], 0))])),
+      seenVignettes: trueKeys(src.seenVignettes, BOND_VIGNETTES),
       settings: normalizeSettings(src.settings),
       party,
     };
@@ -2115,6 +2419,9 @@ const DATA = (() => {
     WORLD_MAP, TILE_COLORS, TILE_WALKABLE, LOCATIONS, NPCS, CHESTS,
     EQUIPMENT, SKILLS, CHAR_TEMPLATES, ENEMY_TEMPLATES,
     BATTLES, STORY, LEVEL_SKILL_UNLOCKS, BANTER,
+    FIELD_ACTIONS, SIDE_QUESTS, SECRET_LORE, BOND_VIGNETTES, BOND_THRESHOLDS,
+    getBondKey, getBondRank, getBondBonus, characterLine, npcLine,
+    npcOptions, resolveNpcDialogue, resolveQuestChoice, choiceEcho, fieldActionClaim, shopBuyPrice, shopDiscount,
     CONSUMABLES, rollDrops,
     expForLevel, makeChar, applyEquipment, getBanter,
     counterMult, weaknessTokens, WEAPON_BEATS, ELEMENTS,

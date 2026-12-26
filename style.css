@@ -167,7 +167,6 @@ body.left-handed #touch-deck { flex-direction: row-reverse; }
   grid-area: 1 / 1 / 2 / 2; /* Anchor to the canvas row when the touch deck is underneath. */
   right: 30%;
   bottom: 6px;
-  min-height: 36px;
   padding: 0 8px;
 }
 
@@ -201,4 +200,61 @@ body.left-handed #touch-deck { flex-direction: row-reverse; }
 
 @media (max-width: 500px) {
   #battle-pause span { display: none; }
+}
+
+
+#world-panel {
+  margin: auto;
+  width: min(500px, calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 12px 16px 16px;
+  border: 3px double #be9559;
+  border-radius: 9px;
+  background: radial-gradient(ellipse at top, #31251e, #141119 68%);
+  color: #f1e4ce;
+  box-shadow: 0 14px 60px #000c, inset 0 0 28px #a77b3728;
+  font: 16px/1.35 Georgia, serif;
+}
+
+#world-panel::backdrop { background: #08060ccc; }
+#world-panel header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#world-panel h2 { font-size: 23px; color: #ffe1a2; }
+#world-panel h3 { font-size: 18px; color: #ffe1a2; }
+#world-panel p { margin-block: 4px; }
+#world-panel-content { display: grid; gap: 8px; margin-top: 8px; }
+#world-panel button, #chronicle-open {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 4px 10px;
+  border: 1px solid #a58151;
+  border-radius: 5px;
+  background: linear-gradient(#3d302a, #211921);
+  color: #ffe7ba;
+  font: bold 15px Georgia, serif;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+#world-panel button:disabled { color: #c0af99; border-color: #5e4e47; cursor: default; }
+#world-panel button:focus-visible, #chronicle-open:focus-visible { outline: 2px solid #ffdb91; outline-offset: 2px; }
+#world-panel button[aria-pressed="true"] { background: #634625; border-color: #e9be78; }
+#world-panel button small { display: block; font-weight: normal; }
+.world-panel-actions { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.world-panel-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.world-panel-pages { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.world-panel-entry { display: grid; gap: 4px; padding: 7px 0; border-block: 1px solid #6d5140; }
+.world-panel-entry progress { width: 100%; accent-color: #daa955; }
+#chronicle-open {
+  position: absolute;
+  grid-area: 1 / 1 / 2 / 2;
+  left: 50%;
+  bottom: 5px;
+  transform: translateX(-50%);
+}
+
+@media (orientation: landscape) and (max-height: 460px) {
+  #world-panel { width: min(600px, calc(100% - 44px)); }
+  .world-panel-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

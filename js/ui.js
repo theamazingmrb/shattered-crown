@@ -2018,6 +2018,172 @@ const UI = (() => {
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   }
 
+  // Native controls keep the world panels usable at any canvas scale.
+  const worldPanel = document.getElementById('world-panel');
+  const worldPanelTitle = document.getElementById('world-panel-title');
+  const worldPanelContent = document.getElementById('world-panel-content');
+  const chronicleLauncher = document.getElementById('chronicle-open');
+  let panelUsesArrows = false;
+  let chronicleCallback = null;
+  let chronicleTab = 0;
+  let chroniclePage = 0;
+
+  document.getElementById('world-panel-close').addEventListener('click', () => worldPanel.close());
+  chronicleLauncher.addEventListener('click', () => {
+    chronicleLauncher.blur();
+    openChronicle();
+  });
+  worldPanel.addEventListener('keydown', event => {
+    if (!panelUsesArrows || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    const buttons = [...worldPanelContent.querySelectorAll('button:not(:disabled)')];
+    if (!buttons.length) return;
+    const current = buttons.indexOf(document.activeElement);
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    const next = current < 0 ? (delta === 1 ? 0 : buttons.length - 1)
+      : (current + delta + buttons.length) % buttons.length;
+    event.preventDefault();
+    buttons[next].focus();
+  });
+
+  function panelElement(tag, text, parent, className) {
+    const element = document.createElement(tag);
+    if (text) element.textContent = text;
+    if (className) element.className = className;
+    parent.append(element);
+    return element;
+  }
+
+  function panelButton(parent, label, action, detail) {
+    const button = panelElement('button', label, parent);
+    button.type = 'button';
+    button.disabled = !action;
+    if (detail) panelElement('small', detail, button);
+    if (action) button.addEventListener('click', action);
+    return button;
+  }
+
+  function openActionCard(title, choices, prompt) {
+    panelUsesArrows = true;
+    worldPanelTitle.textContent = title;
+    worldPanelContent.replaceChildren();
+    if (prompt) panelElement('p', prompt, worldPanelContent);
+    const actions = panelElement('div', '', worldPanelContent, 'world-panel-actions');
+    for (const { label, action, detail } of choices) {
+      panelButton(actions, label, action && (() => {
+        worldPanel.close();
+        action();
+      }), detail);
+    }
+    INPUT.clearClicks();
+    if (!worldPanel.open) worldPanel.showModal();
+    actions.querySelector('button:not(:disabled)')?.focus();
+  }
+
+  function openChronicle() {
+    if (!menuOpen || dialogueActive || !chronicleCallback) return;
+    menuTab = 5;
+    panelUsesArrows = false;
+    renderChronicle();
+    INPUT.clearClicks();
+    if (!worldPanel.open) worldPanel.showModal();
+    worldPanelContent.querySelector('[aria-pressed="true"]')?.focus();
+  }
+
+  function renderChronicle() {
+    const data = chronicleCallback();
+    const entries = [data.lore, data.quests, data.pairs][chronicleTab];
+    chroniclePage = Math.max(0, Math.min(chroniclePage, entries.length - 1));
+    worldPanelTitle.textContent = 'Chronicle';
+    worldPanelContent.replaceChildren();
+    const tabs = panelElement('nav', '', worldPanelContent, 'world-panel-tabs');
+    tabs.setAttribute('aria-label', 'Chronicle sections');
+    ['Lore', 'Quests', 'Bonds'].forEach((label, index) => {
+      const button = panelButton(tabs, label, () => {
+        chronicleTab = index;
+        chroniclePage = 0;
+        renderChronicle();
+        worldPanelContent.querySelector('[aria-pressed="true"]').focus();
+      });
+      button.setAttribute('aria-pressed', String(index === chronicleTab));
+    });
+    const entry = entries[chroniclePage];
+    const body = panelElement('section', '', worldPanelContent, 'world-panel-entry');
+    body.setAttribute('aria-live', 'polite');
+    if (!entry) {
+      panelElement('p', ['No lore recorded.', 'No side quests accepted yet.', 'Recruit a companion to form a Bond.'][chronicleTab], body);
+      return;
+    }
+    panelElement('h3', entry.title, body);
+    if (chronicleTab === 2) {
+      const nextRank = DATA.BOND_THRESHOLDS[entry.rank + 1];
+      const rankLabel = nextRank ? `Rank ${entry.rank} · ${entry.points} / ${nextRank} points`
+        : `Rank 3 · ${entry.points} points · Max rank`;
+      panelElement('p', rankLabel, body);
+      const progress = panelElement('progress', '', body);
+      progress.max = nextRank || DATA.BOND_THRESHOLDS[3];
+      progress.value = Math.min(entry.points, progress.max);
+      progress.setAttribute('aria-label', rankLabel);
+      const bonus = entry.bonus;
+      let bonusText = bonus.atk ? `Adjacent · +${bonus.atk}% ATK and DEF` : 'Rank 1 unlocks adjacent combat bonuses.';
+      if (bonus.crit) bonusText += ` · +${bonus.crit} pp Crit and EVA`;
+      if (bonus.latent) bonusText += ` · +${bonus.latent} Latent per turn`;
+      panelElement('p', bonusText, body);
+      panelButton(body, entry.rank ? `${entry.seen ? 'Replay' : 'Watch'} · ${entry.vignette}` : 'Campfire unlocks at Rank 1',
+        entry.rank && (() => {
+          worldPanel.close();
+          data.playVignette(entry.id);
+        }));
+    } else {
+      if (entry.status) panelElement('strong', entry.status === 'active' ? 'Active' : 'Completed', body);
+      panelElement('p', entry.text, body);
+    }
+    panelPagination(chroniclePage, entries.length, delta => {
+      chroniclePage += delta;
+      renderChronicle();
+    });
+  }
+
+  function panelPagination(index, count, renderPage) {
+    if (count <= 1) return;
+    const pages = panelElement('nav', '', worldPanelContent, 'world-panel-pages');
+    pages.setAttribute('aria-label', 'Chronicle pages');
+    const pageChange = delta => {
+      renderPage(delta);
+      const buttons = worldPanelContent.querySelectorAll('.world-panel-pages button');
+      const button = buttons[delta < 0 ? 0 : 1];
+      (button.disabled ? buttons[delta < 0 ? 1 : 0] : button).focus();
+    };
+    panelButton(pages, '‹ Previous', index > 0 && (() => pageChange(-1)));
+    panelElement('span', `${index + 1} / ${count}`, pages);
+    panelButton(pages, 'Next ›', index < count - 1 && (() => pageChange(1)));
+  }
+
+  function openBestiary() {
+    const known = Object.entries(menuBestiaryCallback?.() || {}).filter(([, entry]) => entry.seen);
+    let page = 0;
+    const renderPage = delta => {
+      page += delta;
+      worldPanelContent.replaceChildren();
+      const entry = panelElement('section', '', worldPanelContent, 'world-panel-entry');
+      entry.setAttribute('aria-live', 'polite');
+      if (!known.length) {
+        panelElement('p', 'No enemies discovered yet.', entry);
+        return;
+      }
+      const [key, stats] = known[page];
+      const enemy = DATA.ENEMY_TEMPLATES[key];
+      panelElement('h3', enemy.name, entry);
+      panelElement('p', `HP ${enemy.maxHp} · ATK ${enemy.atk} · DEF ${enemy.def} · Defeated ${stats.count}`, entry);
+      panelElement('p', stats.weakKnown?.length ? `Weak to ${stats.weakKnown.join(', ')}` : 'No weaknesses discovered.', entry);
+      panelPagination(page, known.length, renderPage);
+    };
+    panelUsesArrows = false;
+    worldPanelTitle.textContent = `Bestiary · ${known.length} / ${Object.keys(DATA.ENEMY_TEMPLATES).length}`;
+    renderPage(0);
+    INPUT.clearClicks();
+    worldPanel.showModal();
+  }
+
   // ── Menu system ──────────────────────────────────────────────
   let menuOpen = false;
   let menuTab  = 0;  // 0=Status, 1=Equipment, 2=Skills, 3=Save, 4=Bestiary
@@ -2026,9 +2192,6 @@ const UI = (() => {
   let menuParty   = null;
   let menuEqChar  = 0;
   let menuSkChar  = 0;
-  let menuBestiaryScroll = 0;
-  let menuLoreCallback = null;
-  let lorePage = 0;
   const MENU_TABS = ['Status','Equipment','Skills','Save','Bestiary','Chronicle','Settings'];
   let settingsCallback = null;
 
@@ -2043,12 +2206,15 @@ const UI = (() => {
     menuParty = party;
     menuEqChar = 0;
     menuSkChar = 0;
-    lorePage = 0;
+    chronicleTab = 0;
+    chroniclePage = 0;
+    chronicleLauncher.hidden = false;
     if (typeof AUDIO !== 'undefined') AUDIO.sfx.menuOpen();
   }
 
   function closeMenu() {
     menuOpen = false;
+    chronicleLauncher.hidden = true;
     if (typeof AUDIO !== 'undefined') AUDIO.sfx.menuClose();
   }
   function isMenuOpen() { return menuOpen; }
@@ -2077,17 +2243,19 @@ const UI = (() => {
 
     if (menuTab === 6 && INPUT.didAdvance()) { settingsCallback?.(); return; }
 
-    if (menuTab === 5) {
-      if (INPUT.wasPressed('ArrowUp')) changeLorePage(-1);
-      if (INPUT.wasPressed('ArrowDown')) changeLorePage(1);
-    }
+    if (menuTab === 4 && INPUT.didAdvance()) { openBestiary(); return; }
+    if (menuTab === 5 && INPUT.didAdvance()) { openChronicle(); return; }
 
+    chronicleLauncher.hidden = menuTab !== 0 && menuTab !== 5;
     const click = INPUT.consumeClick();
     if (!click) return;
     if (hit(click, W-62, 17, 40, 30)) { closeMenu(); return; }
     const tab = hitIndex(click, MENU_TABS.map((_, i) => menuTabRect(i)));
     if (tab >= 0) {
       menuTab = tab;
+      chronicleLauncher.hidden = menuTab !== 0 && menuTab !== 5;
+      if (menuTab === 4) openBestiary();
+      if (menuTab === 5) openChronicle();
       if (menuTab === 6) settingsCallback?.();
       return;
     }
@@ -2105,10 +2273,6 @@ const UI = (() => {
         menuSaveCallback(slot);
         AUDIO.sfx.equip();
       }
-    }
-    if (menuTab === 5) {
-      if (hit(click, 90, 476, 120, 46)) changeLorePage(-1);
-      else if (hit(click, 690, 476, 120, 46)) changeLorePage(1);
     }
   }
 
@@ -2188,12 +2352,10 @@ const UI = (() => {
     else if (menuTab === 1) drawMenuEquipment(party, inventory, cx, cy, cw, ch2);
     else if (menuTab === 2) drawMenuSkills(party, cx, cy, cw, ch2);
     else if (menuTab === 3) drawMenuSave(cx, cy, cw, ch2);
-    else if (menuTab === 4) drawMenuBestiary(cx, cy, cw, ch2);
-    else if (menuTab === 5) drawChronicle();
     else {
       ctx.font = 'bold 24px Georgia'; ctx.fillStyle = '#ffe3b0';
       ctx.textAlign = 'center';
-      ctx.fillText('Press Enter or tap Settings',W/2,180);
+      ctx.fillText(menuTab === 6 ? 'Press Enter or tap Settings' : MENU_TABS[menuTab], W/2, 180);
     }
   }
 
@@ -2234,39 +2396,12 @@ const UI = (() => {
 
   }
 
-  const LORE_PAGE_SIZE = 2;
-
-  function changeLorePage(delta) {
-    const entries = menuLoreCallback?.() || [];
-    lorePage = Math.max(0, Math.min(lorePage + delta, Math.ceil(entries.length / LORE_PAGE_SIZE) - 1));
-  }
-
   function drawPageControl(x, y, label, enabled, width = 120) {
     ctx.fillStyle = enabled ? '#392454' : '#1c1527';
     roundRect(ctx, x, y, width, 46, 4); ctx.fill();
     ctx.fillStyle = enabled ? '#e9d1ff' : '#766785';
     ctx.font = 'bold 18px Georgia'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(label, x + width/2, y + 23);
-  }
-
-  function drawChronicle() {
-    const entries = menuLoreCallback?.() || [];
-    const start = lorePage * LORE_PAGE_SIZE;
-    const pages = Math.max(1, Math.ceil(entries.length / LORE_PAGE_SIZE));
-    entries.slice(start, start + LORE_PAGE_SIZE).forEach((entry, i) => {
-      const y = 126 + i * 164;
-      ctx.fillStyle = '#e6bf83';
-      ctx.font = 'bold 20px Georgia';
-      ctx.fillText(entry.title, 90, y);
-      ctx.fillStyle = '#ded3ed';
-      ctx.font = '19px Georgia';
-      drawWrappedText(ctx, entry.text, 90, y + 28, 720, 23);
-    });
-    drawPageControl(90, 476, '‹ Previous', lorePage > 0);
-    drawPageControl(690, 476, 'Next ›', lorePage + 1 < pages);
-    ctx.fillStyle = '#c5aedc';
-    ctx.font = '18px Georgia';
-    ctx.fillText(`${lorePage + 1} / ${pages}`, W/2, 499);
   }
 
   function drawMenuStatus(party, x, y, w, h) {
@@ -2442,64 +2577,6 @@ const UI = (() => {
       sy += 48;
       if (sy > y+h-20) break;
     }
-  }
-
-  function drawMenuBestiary(x, y, w, h) {
-    const bestiary = menuBestiaryCallback ? menuBestiaryCallback() : {};
-    const enemyKeys = Object.keys(DATA.ENEMY_TEMPLATES || {});
-    const unlocked = Object.keys(bestiary || {});
-    const discoveredCount = unlocked.length;
-    const totalCount = enemyKeys.length;
-
-    ctx.fillStyle = '#ccbb88';
-    ctx.font = 'bold 18px Georgia';
-    ctx.textAlign = 'center';
-    ctx.fillText(`Bestiary — ${discoveredCount}/${totalCount} Discovered`, x + w/2, y + 25);
-
-    const listX = x + 20;
-    let listY = y + 55;
-    const lineH = 28;
-
-    for (const key of enemyKeys) {
-      if (listY > y + h - 30) break;
-
-      const tmpl = DATA.ENEMY_TEMPLATES[key];
-      const entry = bestiary[key];
-      const isDiscovered = entry && entry.seen;
-      const isDefeated = entry && entry.count > 0;
-
-      if (isDiscovered) {
-        // Discovered enemy - show details
-        ctx.fillStyle = isDefeated ? '#ddccaa' : '#887766';
-        ctx.font = 'bold 14px Georgia';
-        ctx.textAlign = 'left';
-        ctx.fillText(tmpl.name || key, listX, listY);
-
-        // Stats
-        ctx.fillStyle = '#aa9988';
-        ctx.font = '11px Georgia';
-        ctx.fillText(`HP:${tmpl.maxHp} ATK:${tmpl.atk} DEF:${tmpl.def}`, listX + 150, listY);
-
-        // Defeated count
-        if (isDefeated) {
-          ctx.fillStyle = '#66aa66';
-          ctx.fillText(`✓ Defeated: ${entry.count}`, listX + 280, listY);
-        } else {
-          ctx.fillStyle = '#666666';
-          ctx.fillText('? Seen', listX + 280, listY);
-        }
-      } else {
-        // Undiscovered - show ???
-        ctx.fillStyle = '#554433';
-        ctx.font = 'bold 14px Georgia';
-        ctx.textAlign = 'left';
-        ctx.fillText('???', listX, listY);
-      }
-
-      listY += lineH;
-    }
-
-    ctx.textAlign = 'left';
   }
 
   // ── Act banner ───────────────────────────────────────────────
@@ -3175,7 +3252,8 @@ const UI = (() => {
     setSettingsCallback: callback => { settingsCallback = callback; },
     // menu
     openMenu, closeMenu, isMenuOpen, updateMenu, drawMenu,
-    setLoreCallback: (fn) => { menuLoreCallback = fn; },
+    openActionCard, reopenChronicle:openChronicle, isWorldPanelOpen: () => worldPanel.open,
+    setChronicleCallback: fn => { chronicleCallback = fn; },
     setSaveCallback: (fn) => { menuSaveCallback = fn; },
     setBestiaryCallback: (fn) => { menuBestiaryCallback = fn; },
     // act banner

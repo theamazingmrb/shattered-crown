@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'shattered-crown-';
-const CACHE = CACHE_PREFIX + 'round-2-v1';
+const CACHE = CACHE_PREFIX + 'r3-v1';
 const SHELL = [
   './', './index.html', './style.css', './manifest.webmanifest', './favicon.ico',
   './assets/icon-180.png', './assets/icon-192.png', './assets/icon-512.png',

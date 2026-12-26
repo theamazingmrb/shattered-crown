@@ -135,11 +135,11 @@ t('NPC dialogue reports valid portrait keys', () => {
 
 const kael = DATA.makeChar(DATA.CHAR_TEMPLATES.kael);
 
-t('v2.0 saves keep gameplay data and receive v2.2 defaults', () => {
+t('v2.0 saves keep gameplay data and receive v2.3 defaults', () => {
   const raw = { version: '2.0', actProgress: 2, difficulty: 'hardcore', party: [kael],
     inventory: ['ironSword'], playerPos: { tx: 12, ty: 8 }, partyInventory: {} };
   const save = DATA.normalizeSave(raw);
-  eq(save.version, '2.2');
+  eq(save.version, '2.3');
   eq(save.gold, 0);
   eq(save.actProgress, raw.actProgress);
   eq(save.difficulty, raw.difficulty);
@@ -207,6 +207,149 @@ t('Lore unlocks cumulatively and includes character fragments', () => {
   }
   eq(previous.length, DATA.STORY.loreEntries.length +
     Object.values(DATA.STORY.backstoryFragments).reduce((n, fragments) => n + fragments.length, 0));
+});
+
+const npcById = id => DATA.NPCS.find(npc => npc.id === id);
+const context = { actProgress:3, partyNames:['Kael','Lyra','Theron','Sera'], storyFlags:{},
+  sideQuests:{}, fieldActionsDone:{} };
+
+function verifyReward(reward) {
+  for (const key of reward.items || []) ok(item(key), key);
+  if (reward.lore) ok(DATA.SECRET_LORE[reward.lore], reward.lore);
+  for (const key of reward.weaknesses || []) ok(DATA.weaknessTokens(DATA.ENEMY_TEMPLATES[key]).length, key);
+  ok(reward.bond > 0, 'Missing Bond reward');
+}
+
+t('Field Actions reference reachable NPCs and valid rewards, and can only be claimed once', () => {
+  const members = new Set();
+  for (const [key, action] of Object.entries(DATA.FIELD_ACTIONS)) {
+    const npc = npcById(action.npc);
+    ok(npc && DATA.TILE_WALKABLE[DATA.WORLD_MAP[npc.ty][npc.tx]], key);
+    ok(DATA.CHAR_TEMPLATES[action.member], key);
+    members.add(action.member);
+    verifyReward(action.reward);
+    if (action.battle) {
+      const battle = DATA.BATTLES[action.battle];
+      ok(battle?.spar && battle.optional && action.defeat && action.victory, key);
+      eq(battle.partyOverride, ['kael']);
+    }
+    eq(DATA.fieldActionClaim(key, {}), action.reward);
+    const done = { [key]:true };
+    eq(DATA.fieldActionClaim(key, done), null);
+    eq(DATA.npcOptions(npc, { ...context, fieldActionsDone:done }).fields.find(row => row.id === key).status, 'completed');
+    eq(DATA.npcOptions(npc, { ...context, partyNames:[] }).fields.find(row => row.id === key).status, 'locked');
+  }
+  eq([...members].sort(), ['kael','lyra','sera','theron']);
+});
+
+t('Barter is a persistent 15% purchase discount at the negotiated shop only', () => {
+  const done = DATA.normalizeSave({ fieldActionsDone:{ 'selvaraShop-barter':true } }).fieldActionsDone;
+  ok(npcById('selvaraShop').shop && npcById('emberShop').shop, 'Missing shops');
+  eq(DATA.shopDiscount('selvaraShop', done), 15);
+  eq(DATA.shopBuyPrice(40, 'selvaraShop', done), 34);
+  eq(DATA.shopBuyPrice(25, 'selvaraShop', done), 22);
+  eq(DATA.shopBuyPrice(40, 'emberShop', done), 40);
+  eq(DATA.shopDiscount('selvaraShop', {}), 0);
+});
+
+t('Three side quests have valid encounters, unique rewards and persistent outcomes', () => {
+  eq(Object.keys(DATA.SIDE_QUESTS), ['fallenWatch','glassChoir','debtOfAsh']);
+  for (const [id, quest] of Object.entries(DATA.SIDE_QUESTS)) {
+    const npc = npcById(quest.npc);
+    ok(npc && DATA.BATTLES[quest.battle]?.optional && quest.offer.length >= 2, id);
+    const choices = quest.choices ? Object.keys(quest.choices) : [undefined];
+    for (const choice of choices) {
+      const outcome = DATA.resolveQuestChoice(id, choice);
+      verifyReward(outcome.reward);
+      ok(outcome.victory.length, id);
+      for (const status of ['active','completed']) {
+        const state = choice ? { status, choice } : { status };
+        const save = DATA.normalizeSave(JSON.parse(JSON.stringify({ version:'2.3', sideQuests:{ [id]:state } })));
+        eq(save.sideQuests[id], state);
+        eq(DATA.npcOptions(npc, { ...context, sideQuests:save.sideQuests }).quest.status, status);
+        const lore = DATA.unlockedLore(3, {}, save.sideQuests);
+        eq(lore.includes(DATA.SECRET_LORE[outcome.reward.lore]), status === 'completed');
+        if (choice) eq(save.storyFlags.debtOfAsh, choice);
+      }
+    }
+  }
+  const expose = DATA.resolveQuestChoice('debtOfAsh', 'expose');
+  const protect = DATA.resolveQuestChoice('debtOfAsh', 'protect');
+  ok(expose.reward.items[0] !== protect.reward.items[0] && expose.reward.gold !== protect.reward.gold, 'Choices must matter');
+  eq(DATA.resolveQuestChoice('debtOfAsh', 'invalid'), null);
+  eq(DATA.resolveQuestChoice('fallenWatch', 'expose'), null);
+});
+
+t('Bond ranks, pair bonuses and vignettes stay consistent', () => {
+  for (const [points, rank] of [[0,0],[9,0],[10,1],[24,1],[25,2],[49,2],[50,3],[200,3]]) {
+    eq(DATA.getBondRank(points), rank);
+  }
+  const bonuses = [[0,0,0,0,0],[8,8,0,0,0],[12,12,8,8,0],[15,15,12,12,3]];
+  const pairs = Object.entries(DATA.BOND_VIGNETTES);
+  eq(pairs.length, 6);
+  for (const [id, vignette] of pairs) {
+    const members = id.split('-');
+    const [a, b] = members.map(key => DATA.CHAR_TEMPLATES[key]);
+    eq(DATA.getBondKey(b, a), id);
+    for (const [rank, points] of DATA.BOND_THRESHOLDS.entries()) {
+      eq(Object.values(DATA.getBondBonus(a, b, { [id]:points })), bonuses[rank]);
+    }
+    ok(vignette.title && vignette.lines.length >= 4 && vignette.lines.length <= 6, id);
+    eq([...new Set(vignette.lines.map(([speaker]) => speaker))].sort(), [...members].sort());
+    ok(vignette.lines.every(([, text]) => text.length > 0), id);
+  }
+  eq(Object.values(DATA.getBondBonus(kael, kael, {})), bonuses[0]);
+});
+
+t('NPC dialogue and Acts IV–VIII echo choices, companions, campaign progress and quests', () => {
+  const dialogue = (npc, changes) => DATA.resolveNpcDialogue(npc, { ...context, ...changes }).map(line => line.text);
+  const cartographer = DATA.NPCS.find(npc => npc.name === 'Cartographer');
+  for (const shrineOffering of ['candle','stone']) {
+    ok(dialogue(cartographer, { storyFlags:{ shrineOffering } })
+      .includes(DATA.STORY.shrineOfferingReactions[shrineOffering].npc), shrineOffering);
+  }
+  const merchant = npcById('oldMerchant');
+  for (const debtOfAsh of ['expose','protect']) {
+    const sideQuests = { debtOfAsh:{ status:'completed', choice:debtOfAsh } };
+    ok(dialogue(merchant, { sideQuests, storyFlags:{ debtOfAsh } })
+      .includes(DATA.resolveQuestChoice('debtOfAsh', debtOfAsh).reaction), debtOfAsh);
+    for (let act = 4; act <= 8; act++) {
+      const candle = DATA.choiceEcho(act, { shrineOffering:'candle' });
+      const stone = DATA.choiceEcho(act, { shrineOffering:'stone' });
+      const debt = DATA.choiceEcho(act, { debtOfAsh, shrineOffering:'candle' }, sideQuests);
+      ok(candle.text !== stone.text && debt.text !== candle.text, `Act ${act}`);
+    }
+  }
+  const veteran = npcById('emberVeteran');
+  ok(dialogue(veteran, { actProgress:7 }).length > dialogue(veteran, {}).length, 'Act reaction');
+  ok(dialogue(veteran, { sideQuests:{ fallenWatch:{ status:'completed' } } }).some(line => /banner snaps/.test(line)), 'Quest reaction');
+  const eastern = npcById('scarredVeteran');
+  ok(dialogue(eastern, { partyNames:['Kael'] })[0] !== dialogue(eastern, {})[0], 'Recruitment reaction');
+  ok(dialogue(npcById('forestHermit'), { fieldActionsDone:{ 'forestHermit-inspire':true } }).some(line => /kettle/.test(line)), 'Field reaction');
+});
+
+t('Save v2.0, v2.1 and v2.2 default to empty Round 3 progress, and v2.3 round trips', () => {
+  const zeroBonds = Object.fromEntries(Object.keys(DATA.BOND_VIGNETTES).map(key => [key, 0]));
+  for (const version of ['2.0','2.1','2.2']) {
+    const save = DATA.normalizeSave({ version, actProgress:3, party:[kael] });
+    eq(save.version, '2.3');
+    eq(save.sideQuests, {});
+    eq(save.fieldActionsDone, {});
+    eq(save.bonds, zeroBonds);
+    eq(save.seenVignettes, {});
+    eq(save.actProgress, 3);
+  }
+  const raw = { fieldActionsDone:{ 'ruinScholar-inquire':true, bogus:true },
+    bonds:{ 'kael-lyra':12, 'lyra-sera':-5, unknown:22 }, seenVignettes:{ 'kael-lyra':true, unknown:true },
+    sideQuests:{ debtOfAsh:{ status:'completed', choice:'protect' }, bogus:{ status:'completed' } },
+    storyFlags:{ shrineOffering:'stone', debtOfAsh:'expose' } };
+  const save = DATA.normalizeSave(raw);
+  eq(DATA.normalizeSave(JSON.parse(JSON.stringify(save))), save);
+  eq(save.fieldActionsDone, { 'ruinScholar-inquire':true });
+  eq(save.bonds, { ...zeroBonds, 'kael-lyra':12 });
+  eq(save.seenVignettes, { 'kael-lyra':true });
+  eq(save.storyFlags, { shrineOffering:'stone', debtOfAsh:'protect' });
+  eq(save.sideQuests, { debtOfAsh:{ status:'completed', choice:'protect' } });
 });
 
 t('Enter-driven states also accept canvas taps', () => {

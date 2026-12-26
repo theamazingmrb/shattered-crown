@@ -13,7 +13,23 @@ const context2d = new Proxy({
 
 function element() {
   const events = new Map();
+  const children = [];
+  const attributes = new Map();
   return {
+    children, open:false, disabled:false, hidden:false,
+    append: child => children.push(child),
+    replaceChildren: () => { children.length = 0; },
+    getAttribute: name => attributes.get(name),
+    setAttribute: (name, value) => attributes.set(name, value), focus: noop, blur: noop,
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    querySelector(selector) {
+      if (selector === 'button:not(:disabled)') return children.find(child => !child.disabled);
+      if (selector === '[aria-pressed="true"]') {
+        return children.flatMap(child => child.children).find(child => child.getAttribute('aria-pressed') === 'true');
+      }
+      return null;
+    },
     dataset: {}, style: {}, classList: { add: noop, remove: noop, toggle: noop },
     querySelectorAll: () => [], getContext: () => context2d,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 900, height: 620 }),
@@ -26,6 +42,9 @@ function element() {
 const canvas = element();
 canvas.parentElement = element();
 const deck = element();
+const nodes = new Map([['game-canvas',canvas], ['touch-deck',deck], ['game-container',canvas.parentElement]]);
+let nextFrame;
+const runtimeErrors = [];
 const storage = new Map();
 let time = 0;
 let seed = 0x51a77e;
@@ -35,11 +54,17 @@ math.random = () => {
   return seed / 4294967296;
 };
 const sandbox = vm.createContext({
-  console, Math: math, Date: { now: () => time },
+  console:{ ...console, log:noop, error:(...args) => runtimeErrors.push(args.join(' ')) },
+  Math: math, Date: class extends Date { static now() { return time; } },
   Image: class {},
   window: { matchMedia: element, addEventListener: noop },
   document: {
-    getElementById: id => id === 'game-canvas' ? canvas : deck,
+    body:element(),
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, element());
+      return nodes.get(id);
+    },
+    querySelector: () => element(),
     createElement: element,
     addEventListener: noop,
   },
@@ -48,6 +73,8 @@ const sandbox = vm.createContext({
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
   },
+  navigator:{},
+  requestAnimationFrame: callback => { nextFrame = callback; },
   setTimeout: () => 0, clearTimeout: noop,
 });
 
@@ -177,13 +204,24 @@ function readyParty(index) {
 }
 
 const battles = Object.values(DATA.BATTLES);
-assert.equal(battles.length, 12);
+assert.equal(battles.filter(battle => !battle.optional || battle.id === 'battle5opt').length, 12);
+assert.equal(battles.filter(battle => battle.id.startsWith('side')).length, 3);
+assert.equal(battles.filter(battle => battle.spar).length, 2);
+let earnedCombatBonds = false;
 for (const [index, battle] of battles.entries()) {
   let outcome;
-  const party = readyParty(index);
-  BATTLE.startBattle(battle, party, (result, survivors) => {
+  const entryLevel = { sparMara:1, sparEastern:4, sideWatch:1, sideChoir:4, sideDebt:2 };
+  const party = readyParty(entryLevel[battle.id] ?? index);
+  const bonds = battle.optional ? { 'kael-lyra':50, 'kael-theron':25, 'lyra-theron':10 } : {};
+  const items = battle.spar ? {} :
+    { hp_potion:5, mp_potion:6, phoenix_ash:index > 0 ? 3 : 0, sunflare_vial:index === 0 ? 0 : 2 };
+  BATTLE.startBattle(battle, party, (result, survivors, accepted, inventory, drops, stats) => {
     outcome = { result, survivors: (survivors || []).filter(unit => !unit.dead).map(unit => unit.name) };
-  }, 'normal', { hp_potion: 5, mp_potion: 6, phoenix_ash: index > 0 ? 3 : 0, sunflare_vial: index === 0 ? 0 : 2 });
+    for (const [id, points] of Object.entries(stats.bondPoints)) {
+      assert.ok(DATA.BOND_VIGNETTES[id] && points > 0 && points <= 8);
+      earnedCombatBonds = true;
+    }
+  }, 'normal', items, bonds);
   const opening = BATTLE.getTacticalState();
   for (const enemy of opening.units.filter(unit => !unit.isPlayer && unit.intent)) {
     const plan = BATTLE.predictEnemyIntent(enemy);
@@ -215,4 +253,182 @@ for (const [index, battle] of battles.entries()) {
   const { battleTurnCount } = BATTLE.getTacticalState();
   console.log(`${battle.id.padEnd(8)} ${outcome.result.padEnd(7)} ${String(battleTurnCount).padStart(3)} turns  ${outcome.survivors.join(', ') || '—'}`);
 }
-console.log('12 battles completed with zero runtime errors.');
+assert.ok(earnedCombatBonds, 'The run did not earn any adjacent-turn or assist Bond points');
+const [sparringKael] = readyParty(0);
+sparringKael.hp = 1;
+const sparDefeats = [];
+BATTLE.startBattle(DATA.BATTLES.sparEastern, [sparringKael], result => sparDefeats.push(result), 'normal', {});
+for (let frame = 0; frame < 2000 && BATTLE.getPhase() !== 'defeat'; frame++) {
+  if (BATTLE.getPhase() === 'playerMenu') INPUT.press('End');
+  tick();
+}
+assert.equal(BATTLE.getPhase(), 'defeat');
+tap(450, 324);
+tap(450, 324);
+assert.deepEqual(sparDefeats, ['defeat'], 'A defeated spar must resolve exactly once via touch');
+assert.equal(sparringKael.hp, 1, 'A spar must leave campaign health untouched');
+console.log('12 campaign battles, 3 side battles and 2 duels completed with zero runtime errors.');
+
+
+// Use the same game loop and campaign menu that players use. The DOM stub
+// resolves button callbacks and the Canvas stub records render-time errors.
+const saveKey = 'shattered_crown_v2_0';
+storage.set(saveKey, JSON.stringify({
+  version:'2.3', actProgress:3, gold:200, playerPos:{ tx:5, ty:10 },
+  actTriggered:{ act4:true, act4opt:true }, bonds:{ 'kael-lyra':50 },
+  party:Object.values(DATA.CHAR_TEMPLATES).map(template => ({ name:template.name })),
+}));
+for (const name of ['world','main']) {
+  const source = fs.readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8');
+  vm.runInContext(source, sandbox, { filename:name + '.js' });
+}
+const { WORLD, GAME } = vm.runInContext('({ WORLD, GAME })', sandbox);
+const currentState = () => nodes.get('game-container').dataset.state;
+const panel = nodes.get('world-panel');
+const content = nodes.get('world-panel-content');
+
+function stepGame(frames = 1) {
+  for (let i = 0; i < frames; i++) {
+    time += 50;
+    nextFrame(time);
+  }
+}
+
+function gameKey(key, frames = 1) {
+  INPUT.press(key);
+  stepGame(frames);
+}
+
+function gameTap(x, y) {
+  const event = { button:0, pointerId:1, pointerType:'touch', clientX:x, clientY:y };
+  canvas.fire('pointerdown', event);
+  canvas.fire('pointerup', event);
+  stepGame();
+}
+
+function openNpc(tx, ty) {
+  const { px, py } = WORLD.getPlayerPos();
+  gameTap(tx * 32 + 16 - Math.floor(Math.min(220, Math.max(0, px + 16 - 450))),
+    ty * 32 + 16 - Math.floor(Math.min(84, Math.max(0, py + 16 - 310))));
+  assert.ok(panel.open, 'Expected an NPC Action Card');
+}
+
+function panelButton(label) {
+  const findButton = node => node.textContent?.startsWith(label) ? node
+    : node.children.map(findButton).find(Boolean);
+  const result = findButton(content);
+  assert.ok(result, 'Missing button ' + label);
+  return result;
+}
+
+function choose(label) {
+  const button = panelButton(label);
+  assert.ok(!button.disabled, label + ' is disabled');
+  button.fire('click');
+}
+
+function finishDialogue() {
+  for (let i = 0; i < 24 && UI.isDialogueActive(); i++) gameKey('Enter');
+  assert.ok(!UI.isDialogueActive(), 'Dialogue did not finish');
+}
+
+function saveCampaign() {
+  gameKey('Tab');
+  assert.ok(UI.isMenuOpen());
+  gameTap(430,80);
+  gameTap(450,215);
+  gameKey('Escape');
+  return JSON.parse(storage.get(saveKey));
+}
+
+gameKey('Enter', 25);
+assert.equal(currentState(), 'TITLE');
+gameKey('ArrowDown');
+gameKey('Enter', 25);
+assert.equal(currentState(), 'WORLD');
+
+openNpc(5,9);
+choose('Barter');
+finishDialogue();
+openNpc(5,9);
+assert.ok(panelButton('Barter').disabled, 'A completed Field Action was offered twice');
+choose('Talk');
+assert.equal(currentState(), 'SHOP');
+gameKey('Enter');
+gameKey('Escape');
+let save = saveCampaign();
+assert.equal(save.gold, 200 - DATA.shopBuyPrice(DATA.CONSUMABLES.hp_potion.price, 'emberShop', save.fieldActionsDone));
+assert.equal(save.fieldActionsDone['emberShop-barter'], true);
+
+WORLD.setPlayerPos(24,9);
+openNpc(25,9);
+choose('Inquire');
+finishDialogue();
+assert.ok(GAME.getBestiary().wraith.weakKnown.includes('light'));
+
+gameKey('Tab');
+nodes.get('chronicle-open').fire('click');
+choose('Bonds');
+choose('Watch');
+finishDialogue();
+assert.ok(panel.open, 'Campfire should return to the Chronicle');
+assert.ok(panelButton('Replay'));
+nodes.get('world-panel-close').fire('click');
+gameKey('Escape');
+
+WORLD.setPlayerPos(18,5);
+openNpc(17,5);
+choose('The Debt of Ash');
+finishDialogue();
+choose('Burn the names');
+choose('Fight later');
+const activeQuest = saveCampaign();
+assert.equal(activeQuest.sideQuests.debtOfAsh.status, 'active');
+assert.equal(activeQuest.sideQuests.debtOfAsh.choice, 'protect');
+openNpc(17,5);
+choose('The Debt of Ash');
+stepGame(25);
+assert.equal(currentState(), 'BATTLE');
+for (let frame = 0; frame < 3000 && BATTLE.getPhase() !== 'victory'; frame++) {
+  if (BATTLE.getPhase() === 'playerMenu') {
+    tick(120);
+    if (BATTLE.getPhase() === 'playerMenu') takeTurn();
+  }
+  tick();
+}
+assert.equal(BATTLE.getPhase(), 'victory');
+stepGame(130);
+assert.equal(currentState(), 'WORLD');
+finishDialogue();
+save = saveCampaign();
+assert.equal(save.sideQuests.debtOfAsh.status, 'completed');
+assert.equal(save.storyFlags.debtOfAsh, 'protect');
+assert.ok(save.inventory.includes('ferrymanKnot'));
+assert.equal(save.seenVignettes['kael-lyra'], true);
+assert.ok(save.bonds['kael-lyra'] > 50);
+openNpc(17,5);
+assert.ok(panelButton('The Debt of Ash').disabled);
+nodes.get('world-panel-close').fire('click');
+
+WORLD.setPlayerPos(6,7);
+openNpc(6,8);
+choose('Challenge');
+finishDialogue();
+stepGame(25);
+assert.equal(currentState(), 'BATTLE');
+assert.equal(BATTLE.getTacticalState().units.filter(unit => unit.isPlayer).map(unit => unit.name).join(), 'Kael');
+for (let frame = 0; frame < 3000 && BATTLE.getPhase() !== 'defeat'; frame++) {
+  if (BATTLE.getPhase() === 'playerMenu') INPUT.press('End');
+  tick();
+}
+assert.equal(BATTLE.getPhase(), 'defeat');
+gameTap(450,324);
+assert.equal(currentState(), 'WORLD');
+finishDialogue();
+const afterSpar = saveCampaign();
+assert.deepEqual(afterSpar.party, save.party);
+assert.deepEqual(afterSpar.partyInventory, save.partyInventory);
+assert.equal(afterSpar.gold, save.gold);
+assert.equal(afterSpar.fieldActionsDone['emberVeteran-challenge'], undefined);
+assert.deepEqual(runtimeErrors, []);
+console.log('Campaign integration passed for Barter, Inquire, campfire replay, the Debt of Ash, and non-lethal sparring.');
