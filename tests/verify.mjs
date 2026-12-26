@@ -33,6 +33,8 @@ for (const name of fs.readdirSync(js).filter(name => name.endsWith('.js')).sort(
 const ctx = vm.createContext({ console, Math, Date });
 vm.runInContext(read('data.js'), ctx, { filename: 'data.js' });
 const DATA = vm.runInContext('DATA', ctx);
+const defaultSettings = { battleSpeed: 1, textSize: 'normal', leftHanded: false,
+  masterVolume: 0.8, bgmVolume: 1, sfxVolume: 0.6, muted: false };
 
 t('Counter Web triangle and element multipliers', () => {
   for (const [winner, loser] of [['sword', 'axe'], ['axe', 'lance'], ['lance', 'sword']]) {
@@ -148,7 +150,8 @@ t('v2.0 saves keep gameplay data and receive v2.2 defaults', () => {
   eq(save.party[0].skills, kael.skills);
   eq(save.collectedChests, {});
   eq(save.storyFlags, {});
-  eq(save.settings, { battleSpeed: 1 });
+  eq(save.settings, defaultSettings);
+  eq(save.party[0].wounded, false);
   ok(!Object.hasOwn(save.party[0], 'ct'), 'CT must stay battle-only');
 });
 
@@ -182,10 +185,16 @@ t('Malformed saves and party entries are normalized safely', () => {
 
 t('v2.2 retains collected chests, shrine choice and settings', () => {
   const raw = { version: '2.2', collectedChests: { chest1: true },
-    storyFlags: { shrineOffering: 'stone' }, settings: { battleSpeed: 2 } };
+    storyFlags: { shrineOffering: 'stone' }, settings: { ...defaultSettings,
+      battleSpeed: 2, textSize: 'large', leftHanded: true, masterVolume: 0.5, bgmVolume: 0.3, sfxVolume: 0.4, muted: true },
+    party: [{ ...kael, wounded: true }] };
   const save = DATA.normalizeSave(raw);
   for (const key of ['collectedChests', 'storyFlags', 'settings']) eq(save[key], raw[key]);
+  eq(save.party[0].wounded, true);
   eq(DATA.normalizeSave(save), save);
+  eq(DATA.normalizeSettings({ battleSpeed: 1.5, textSize: 'giant', leftHanded: 1, masterVolume: -1,
+    bgmVolume: 1.5, sfxVolume: '0.3', muted: 'yes' }), { ...defaultSettings, masterVolume: 0 });
+  eq(DATA.normalizeSave({ party: [{ ...kael, wounded: 'true' }] }).party[0].wounded, false);
 });
 
 t('Lore unlocks cumulatively and includes character fragments', () => {
@@ -206,9 +215,128 @@ t('Enter-driven states also accept canvas taps', () => {
   const enterDriven = states.filter(([, , block]) => /wasPressed\('Enter'/.test(block));
   ok(enterDriven.length >= 4, 'Expected at least four Enter-driven states');
   for (const [, state, block] of enterDriven) ok(/consumeClick\(/.test(block), state + ' requires a keyboard');
-  const battleUpdate = read('battle.js').split('function update(dt) {')[1].split('function handlePlayerInput')[0];
+  const battleUpdate = read('battle.js').split('function update(dt, speed = 1) {')[1].split('function handlePlayerInput')[0];
   const defeat = battleUpdate.match(/if \(phase === 'defeat'\) \{([\s\S]*?)\n    \}/);
   ok(defeat && /wasPressed\('Enter'/.test(defeat[1]) && /consumeClick\(/.test(defeat[1]), 'Battle defeat requires a keyboard');
+});
+
+t('Wounds reduce equipped max HP once and cleanse restores the cap', () => {
+  const member = DATA.makeChar(DATA.CHAR_TEMPLATES.sera);
+  member.equipment.accessory = 'silverLocket';
+  DATA.applyEquipment(member, member.equipment);
+  const full = member.maxHp;
+  member.hp = full;
+  member.wounded = true;
+  DATA.applyEquipment(member, member.equipment);
+  const reduced = Math.floor(full * 0.85);
+  eq([member.hp, member.maxHp], [reduced, reduced]);
+  DATA.applyEquipment(member, member.equipment);
+  eq(member.maxHp, reduced);
+  member.wounded = false;
+  DATA.applyEquipment(member, member.equipment);
+  eq(member.maxHp, full);
+  for (const shrine of DATA.NPCS.filter(npc => npc.shrine)) {
+    ok(DATA.TILE_WALKABLE[DATA.WORLD_MAP[shrine.ty]?.[shrine.tx]], shrine.name);
+  }
+});
+
+t('Enemy intent footprints match melee, magic, area and support targeting', () => {
+  const origin = { col: 0, row: 0 };
+  const near = { col: 1, row: 0 }, far = { col: 4, row: 1 };
+  const predict = (key, target) => DATA.enemyThreatCells(DATA.SKILLS[key], origin, target, 12, 7);
+  eq(predict('eStrike', near), [near]);
+  eq(predict('eStrike', far), []);
+  eq(predict('eWail', far), [far]);
+  eq(predict('eShieldFaith', near), []);
+  const aoe = predict('eCorruptBersk', far);
+  eq(aoe.length, 9);
+  eq(aoe[8], { col: 2, row: 2 });
+  eq(predict('eRealityCrack', near).length, 84);
+});
+
+t('Escape cancels battle targeting while Tab can still pause', () => {
+  const battleCase = read('main.js').match(/case 'BATTLE': \{[\s\S]*?\n      \}/)[0];
+  const update = vm.runInNewContext(`(BATTLE, INPUT, UI, canPause, openOptions) => {
+    const dt = 16, settings = { battleSpeed: 1 };
+    switch ('BATTLE') { ${battleCase} }
+  }`);
+  for (const phase of ['playerMenu', 'enemyTurn', 'playerMove', 'playerTarget', 'itemTarget']) {
+    for (const key of ['Escape', 'Tab']) {
+      const calls = [];
+      update(
+        { getPhase: () => phase, update: () => calls.push('update') },
+        { wasPressed: candidate => key === candidate },
+        { isFading: () => false, updateDialogue() {} },
+        () => true,
+        mode => calls.push(mode),
+      );
+      eq(calls, [key === 'Tab' || ['playerMenu', 'enemyTurn'].includes(phase) ? 'pause' : 'update'],
+        `${phase} with ${key}`);
+    }
+  }
+});
+
+t('Retina backing stores stay independent of pointer and draw coordinates', () => {
+  const listeners = {};
+  // Emulate a 2.5x backing buffer displayed at iPhone portrait width.
+  const canvas = { width: 2250, height: 1550, parentElement: { dataset: {} },
+    addEventListener: (event, fn) => { listeners[event] = fn; },
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 12, top: 100, width: 390, height: 390*620/900 }),
+  };
+  const deck = { addEventListener() {}, querySelectorAll: () => [] };
+  const env = { clearTimeout, window: { addEventListener() {}, matchMedia: () => ({ addEventListener() {} }) },
+    document: { addEventListener() {}, getElementById: id => id === 'game-canvas' ? canvas : deck } };
+  const input = vm.runInNewContext(read('input.js') + '\nINPUT', env);
+  const point = { button: 0, pointerId: 1, clientX: 207, clientY: 100 + 390*310/900 };
+  listeners.pointerdown(point);
+  listeners.pointerup(point);
+  const click = input.consumeClick();
+  ok(click && Math.abs(click.x-450) < 0.001 && Math.abs(click.y-310) < 0.001, 'Logical midpoint maps incorrectly');
+  for (const name of fs.readdirSync(js).filter(name => name.endsWith('.js') && name !== 'main.js')) {
+    ok(!/canvas\.(width|height)/.test(read(name)), name + ' uses backing dimensions');
+  }
+  const draw = read('main.js').split('function draw(dt) {')[1].split('switch (state)')[0];
+  const resize = vm.runInNewContext(`(canvas, window, ctx) => { const W = 900, H = 620; ${draw} }`);
+  for (const [clientWidth, devicePixelRatio, scale] of [
+    [390, 3, 1.3], [1350, 1, 1.5], [300, 2, 1], [900, 3, 2.5],
+  ]) {
+    const canvas = { clientWidth };
+    const transforms = [];
+    const ctx = { setTransform: (...args) => transforms.push(args), clearRect() {} };
+    resize(canvas, { devicePixelRatio }, ctx);
+    eq([canvas.width, canvas.height], [Math.round(900 * scale), Math.round(620 * scale)]);
+    resize(canvas, { devicePixelRatio }, ctx);
+    eq(transforms, Array(2).fill([scale, 0, 0, scale, 0, 0]));
+  }
+});
+
+t('PWA shell and all precached assets exist, including both icon sizes', () => {
+  const root = new URL('../', import.meta.url);
+  const file = name => fs.readFileSync(new URL(name, root));
+  const worker = file('sw.js').toString();
+  new vm.Script(worker);
+  const routes = {};
+  const shell = vm.runInNewContext(worker + '\nSHELL', {
+    self: { addEventListener: (name, handler) => { routes[name] = handler; } },
+  });
+  for (const entry of shell.filter(path => path !== './')) ok(file(entry).length > 0, entry + ' is empty');
+  for (const handler of ['install', 'activate', 'fetch']) ok(typeof routes[handler] === 'function', handler);
+  const manifest = JSON.parse(file('manifest.webmanifest'));
+  eq(manifest.display, 'standalone');
+  ok(file(manifest.start_url).length > 0, 'Missing app start URL');
+  for (const size of [192, 512]) {
+    const icon = manifest.icons.find(entry => entry.sizes === `${size}x${size}`);
+    ok(icon, 'Missing manifest icon ' + size);
+    const png = file(icon.src);
+    eq(png.subarray(1, 4).toString(), 'PNG');
+    eq([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size]);
+  }
+  eq(file('favicon.ico').readUInt16LE(2), 1);
+  const html = file('index.html').toString();
+  ok(html.includes('rel="icon" type="image/png" href="assets/icon-192.png"'), 'Missing favicon link');
+  eq([...html.matchAll(/<script src="js\/(.*?)\.js"><\/script>/g)].map(match => match[1]),
+    ['data', 'input', 'audio', 'ui', 'sprites', 'world', 'battle', 'main']);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -142,3 +142,63 @@ body {
 
 #touch-deck button[data-key="End"] { font-size: 15px; }
 body:not(:has(#touch-deck:not([hidden]))) #rotate-hint { display: none; }
+
+body.left-handed #touch-deck { flex-direction: row-reverse; }
+
+@media (orientation: landscape) {
+  body.left-handed #game-container:has(#touch-deck:not([hidden])) { transform: translateX(-33px); }
+  body.left-handed .touch-directions { right: auto; left: calc(100% + 8px); }
+  body.left-handed .touch-actions { left: auto; right: calc(100% + 8px); }
+}
+
+#battle-pause, #game-options button {
+  min-height: 44px;
+  min-width: 44px;
+  border: 1px solid #9c7955;
+  border-radius: 5px;
+  background: linear-gradient(#3a2a40, #171424);
+  color: #ffe7b2;
+  font: bold 15px Georgia, serif;
+  cursor: pointer;
+}
+
+#battle-pause {
+  position: absolute;
+  grid-area: 1 / 1 / 2 / 2; /* Anchor to the canvas row when the touch deck is underneath. */
+  right: 30%;
+  bottom: 6px;
+  min-height: 36px;
+  padding: 0 8px;
+}
+
+#game-options {
+  margin: auto;
+  width: min(390px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 13px 16px;
+  border: 3px double #d7ae6f;
+  border-radius: 8px;
+  background: linear-gradient(140deg, #272033, #100f1c 69%);
+  box-shadow: 0 12px 60px #000b, inset 0 0 28px #80629b22;
+  color: #f5e7cd;
+  touch-action: pan-y;
+}
+
+#game-options::backdrop { background: #05040bc9; }
+#game-options h2 { margin: 0 0 9px; text-align: center; color: #ffdda0; }
+#game-options section { display: grid; gap: 5px; }
+#game-options label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#game-options input[type="range"] { min-height: 44px; width: 43%; accent-color: #d8a963; touch-action: pan-y; }
+#game-options button { padding-inline: 12px; }
+#game-options button:disabled { opacity: .45; cursor: default; }
+#game-options button:focus-visible { outline: 2px solid #ffd083; outline-offset: 1px; }
+#done-settings { width: 100%; margin-top: 6px; }
+
+@media (orientation: landscape) and (max-height: 460px) {
+  #game-options { width: min(560px, calc(100% - 28px)); }
+  #game-options section { grid-template-columns: repeat(2, 1fr); gap: 7px 12px; }
+}
+
+@media (max-width: 500px) {
+  #battle-pause span { display: none; }
+}

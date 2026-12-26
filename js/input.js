@@ -14,7 +14,7 @@ const INPUT = (() => {
   const canvas = document.getElementById('game-canvas');
   const deck = document.getElementById('touch-deck');
   const gameContainer = canvas.parentElement;
-  const width = canvas.width, height = canvas.height;
+  const width = 900, height = 620;
   const coarse = window.matchMedia('(pointer: coarse)');
   let sawTouch = false;
   let touchMode = coarse.matches;
@@ -33,11 +33,12 @@ const INPUT = (() => {
   }
 
   window.addEventListener('keydown', e => {
+    if (e.target?.closest?.('dialog, button, input')) return;
     const k = e.key;
     if (!keys.has(k)) press(k);
     keys.add(k);
     if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(k) ||
-        (k === 'Tab' && gameContainer.dataset.state === 'WORLD' && e.target === document.body) ||
+        (k === 'Tab' && ['WORLD', 'BATTLE'].includes(gameContainer.dataset.state) && e.target === document.body) ||
         (['F5', 'F9'].includes(k) && gameContainer.dataset.state === 'BATTLE' && !touchMode)) e.preventDefault();
   });
   window.addEventListener('keyup', e => keys.delete(e.key));
@@ -164,7 +165,7 @@ const INPUT = (() => {
   }
 
   return {
-    press, hold, flush, clearClicks,
+    press, hold, flush, clearClicks, reset,
     wasPressed: k => justPressed.has(k),
     isDown: k => keys.has(k) || held.has(k),
     hasKeyInput: () => keys.size > 0 || held.size > 0 || justPressed.size > 0,

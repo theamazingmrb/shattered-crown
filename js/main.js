@@ -60,7 +60,100 @@ const GAME = (() => {
   let lastBattleStats = null;
   let lastDropLines = [];
   let storyFlags = {};
-  let settings = { battleSpeed: 1 };
+  const SETTINGS_KEY = 'shattered_crown_settings';
+  const options = document.getElementById('game-options');
+  const pauseButton = document.getElementById('battle-pause');
+  const settingControls = [...options.querySelectorAll('[data-setting]')];
+  let settings = DATA.normalizeSettings();
+  let hasLocalSettings = false;
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY));
+    hasLocalSettings = !!saved;
+    settings = DATA.normalizeSettings(saved);
+  }
+  catch (e) { /* The game also works without local storage. */ }
+
+  function applySettings(persist = true) {
+    document.body.classList.toggle('left-handed', settings.leftHanded);
+    UI.setTextSize(settings.textSize);
+    AUDIO.applySettings(settings);
+    for (const control of settingControls) {
+      const key = control.dataset.setting;
+      if (control.type === 'range') control.value = settings[key];
+      else {
+        const labels = {
+          battleSpeed: options.dataset.mode === 'pause' ? 'Battle Speed · ' + settings.battleSpeed + 'x' : settings.battleSpeed + 'x',
+          textSize: settings.textSize === 'large' ? 'Large' : 'Normal',
+          leftHanded: settings.leftHanded ? 'ON' : 'OFF',
+          muted: settings.muted ? 'Unmute' : 'Mute',
+        };
+        control.textContent = labels[key];
+      }
+    }
+    if (persist) {
+      hasLocalSettings = true;
+      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }
+      catch (e) { /* Optional between sessions. */ }
+    }
+  }
+
+  function openOptions(mode) {
+    if (options.open) return;
+    options.dataset.mode = mode;
+    const paused = mode === 'pause';
+    document.getElementById('options-title').textContent = paused ? 'Battle Paused' : 'Settings';
+    document.getElementById('settings-controls').hidden = paused;
+    document.getElementById('pause-controls').hidden = !paused;
+    document.getElementById('done-settings').hidden = paused;
+    options.querySelector('[data-action="save"]').disabled = !BATTLE.canQuickSave();
+    options.querySelector('[data-action="load"]').disabled = !BATTLE.canQuickLoad();
+    applySettings(false);
+    INPUT.reset();
+    options.showModal();
+  }
+
+  function closeOptions() {
+    options.close();
+    INPUT.reset();
+    // Return keyboard control to the game after the native dialog closes.
+    options.ownerDocument.activeElement?.blur();
+  }
+
+  function canPause() {
+    return state === 'BATTLE' && !UI.isFading() && !UI.isDialogueActive() &&
+      !['defeat', 'victory'].includes(BATTLE.getPhase());
+  }
+
+  pauseButton.addEventListener('click', () => { if (canPause()) openOptions('pause'); });
+  options.addEventListener('cancel', e => { e.preventDefault(); closeOptions(); });
+  options.addEventListener('input', e => {
+    if (e.target.type !== 'range') return;
+    settings[e.target.dataset.setting] = Number(e.target.value);
+    applySettings();
+  });
+  options.addEventListener('click', e => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    switch (button.dataset.setting) {
+      case 'battleSpeed': settings.battleSpeed = settings.battleSpeed === 1 ? 2 : 1; break;
+      case 'textSize': settings.textSize = settings.textSize === 'normal' ? 'large' : 'normal'; break;
+      case 'leftHanded': settings.leftHanded = !settings.leftHanded; break;
+      case 'muted': settings.muted = !settings.muted; break;
+    }
+    if (button.dataset.setting) { applySettings(); return; }
+    closeOptions();
+    switch (button.dataset.action) {
+      case 'save': BATTLE.quickSave(); break;
+      case 'load': BATTLE.quickLoad(); break;
+      case 'title':
+        setState('TITLE');
+        titleTime = 0;
+        rebuildTitleMenu();
+        AUDIO.crossfadeTo('title', 700);
+        UI.fadeIn(350);
+        break;
+    }
+  });
   let finalChoiceResult = null;  // 0=Path A Keeper, 1=Path B Swap
   let varethChoiceResult = null; // 0=resist, 1=accept
   let kingFreed   = false;
@@ -96,8 +189,7 @@ const GAME = (() => {
     // Difficulty selection
     const diffNames = { casual: 'Casual', normal: 'Normal', hardcore: 'Hardcore' };
     titleMenuItems.push({ label: `Difficulty: ${diffNames[difficulty]}`, action: 'cycleDifficulty' });
-    titleMenuItems.push({ label: AUDIO.isMusicEnabled() ? 'Music: ON' : 'Music: OFF', action: 'toggleMusic' });
-    titleMenuItems.push({ label: AUDIO.isSfxEnabled()   ? 'SFX: ON'   : 'SFX: OFF',   action: 'toggleSfx'   });
+    titleMenuItems.push({ label: 'Settings', action: 'settings' });
     titleMenuIdx = Math.min(titleMenuIdx, titleMenuItems.length - 1);
   }
 
@@ -135,6 +227,7 @@ const GAME = (() => {
         equipment: ch.equipment || {},
         skills:    ch.skills    || [],
         dead:      ch.dead      || false,
+        wounded:   ch.wounded   || false,
       })),
     };
     if (SAVE.set(slot, data)) {
@@ -146,7 +239,10 @@ const GAME = (() => {
     const save = SAVE.get(slot);
     if (!save) return;
     storyFlags = save.storyFlags;
-    settings = save.settings;
+    if (!hasLocalSettings) {
+      settings = save.settings;
+      applySettings();
+    }
     actProgress        = save.actProgress    || 0;
     actTriggered       = save.actTriggered   || {};
     finalChoiceResult  = save.finalChoiceResult  ?? null;
@@ -177,6 +273,7 @@ const GAME = (() => {
       ch.skills    = savedChar.skills && savedChar.skills.length ? [...savedChar.skills] : [...(tmpl.skills || [])];
       ch.equipment = savedChar.equipment || {};
       ch.dead      = savedChar.dead || false;
+      ch.wounded   = savedChar.wounded;
       // Recompute maxHp/maxMp/atk etc from base + equipment
       ch.maxHp = ch.baseMaxHp; ch.maxMp = ch.baseMaxMp;
       ch.atk   = ch.baseAtk;  ch.def   = ch.baseDef;
@@ -327,7 +424,6 @@ const GAME = (() => {
         actProgress        = 0;
         actTriggered       = {};
         storyFlags         = {};
-        settings           = { battleSpeed: 1 };
         finalChoiceResult  = null;
         varethChoiceResult = null;
         kingFreed          = false;
@@ -354,12 +450,8 @@ const GAME = (() => {
       difficulty = diffs[(idx + 1) % diffs.length];
       rebuildTitleMenu();
       AUDIO.sfx.menuSelect();
-    } else if (item.action === 'toggleMusic') {
-      AUDIO.toggleMusic();
-      rebuildTitleMenu();
-    } else if (item.action === 'toggleSfx') {
-      AUDIO.toggleSfx();
-      rebuildTitleMenu();
+    } else if (item.action === 'settings') {
+      openOptions('settings');
     }
     // 'empty' does nothing
   }
@@ -403,7 +495,11 @@ const GAME = (() => {
     if (survivingUnits) {
       for (const su of survivingUnits) {
         const pm = party.find(p => p.name === su.name);
-        if (pm) { pm.hp = su.hp; pm.mp = su.mp; pm.dead = su.dead; }
+        if (pm) {
+          pm.hp = su.hp; pm.mp = su.mp; pm.dead = su.dead;
+          pm.wounded = su.wounded;
+          DATA.applyEquipment(pm, pm.equipment);
+        }
       }
     }
     // Partial restore: 30% HP, 50% MP
@@ -419,6 +515,19 @@ const GAME = (() => {
       ch.shieldActive = false; ch.barrierActive = false;
       ch.doubleNextAtk = false; ch.isGuarding = false;
     }
+  }
+
+  function healAtShrine(x, y) {
+    for (const member of party) {
+      member.wounded = false;
+      member.dead = false;
+      DATA.applyEquipment(member, member.equipment);
+      member.hp = member.maxHp;
+      member.mp = member.maxMp;
+    }
+    UI.spawnParticles(x, y, 'holy', 24);
+    AUDIO.sfx.holy();
+    UI.showNotif('Sanctuary · Party restored', '#ffe5a1', 2400);
   }
 
   // ── World trigger check ──────────────────────────────────────
@@ -839,6 +948,10 @@ const GAME = (() => {
   }
 
   function onBattleDefeat(actKey) {
+    for (const ch of party) {
+      ch.wounded = true;
+      DATA.applyEquipment(ch, ch.equipment);
+    }
     AUDIO.crossfadeTo('gameover', 1000);
     setState('GAMEOVER');
     UI.resetGameOver();
@@ -980,6 +1093,7 @@ const GAME = (() => {
 
     update(dt);
     const battlePhase = BATTLE.getPhase();
+    pauseButton.hidden = !canPause();
     waitButton.hidden = state !== 'BATTLE' || UI.isDialogueActive() ||
       !(battlePhase.startsWith('player') || battlePhase === 'itemTarget');
     draw(dt);
@@ -990,8 +1104,9 @@ const GAME = (() => {
 
   let lastLoggedState = null;
   function update(dt) {
+    if (options.open) return;
     UI.updateFade(dt);
-    UI.updateActBanner(dt);
+    if (UI.updateActBanner(dt)) return;
     UI.updateNotif(dt);
     UI.updateVictory(dt);
     UI.updateParticles(dt);
@@ -1059,6 +1174,7 @@ const GAME = (() => {
             storyFlags,
             collectItem,
             openShop,
+            healAtShrine,
           });
         }
         break;
@@ -1068,10 +1184,17 @@ const GAME = (() => {
         if (!UI.isShopOpen()) setState('WORLD');
         break;
 
-      case 'BATTLE':
-        if (!UI.isFading()) BATTLE.update(dt);
+      case 'BATTLE': {
+        const p = BATTLE.getPhase();
+        if (canPause() && (INPUT.wasPressed('Tab') ||
+          ((p === 'playerMenu' || p === 'enemyTurn') && INPUT.wasPressed('Escape')))) {
+          openOptions('pause');
+          break;
+        }
+        if (!UI.isFading()) BATTLE.update(dt, settings.battleSpeed);
         UI.updateDialogue(dt);
         break;
+      }
 
       case 'GAMEOVER':
         if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ') || INPUT.consumeClick()) {
@@ -1091,13 +1214,13 @@ const GAME = (() => {
 
   function draw(dt) {
     // Keep logical game coordinates while matching the display's pixel density.
-    const scale = Math.max(1, Math.min(2, canvas.clientWidth * (window.devicePixelRatio || 1) / W));
+    const scale = Math.max(1, Math.min(2.5, ((canvas.clientWidth || W) * (window.devicePixelRatio || 1)) / W));
     const backingWidth = Math.round(W * scale), backingHeight = Math.round(H * scale);
     if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
       canvas.width = backingWidth;
       canvas.height = backingHeight;
-      ctx.setTransform(backingWidth / W, 0, 0, backingHeight / H, 0, 0);
     }
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, W, H);
 
     switch (state) {
@@ -1115,6 +1238,7 @@ const GAME = (() => {
         try {
           WORLD.draw(actProgress);
           UI.drawWorldHUD(party, WORLD.getLocationName(WORLD.getPlayerTile().tx, WORLD.getPlayerTile().ty, actProgress), actProgress);
+          UI.drawParticles();
           UI.drawDialogue();
           UI.drawActBanner();
           UI.drawVictory();
@@ -1170,7 +1294,12 @@ const GAME = (() => {
   // ── Boot ────────────────────────────────────────────────────
   function start() {
     AUDIO.init();
+    applySettings(false);
+    UI.setSettingsCallback(() => openOptions('settings'));
     rebuildTitleMenu();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Offline cache registration failed', error));
+    }
 
     AUDIO.installUnlock('title');
     UI.setSaveCallback((slot) => saveGame(slot));

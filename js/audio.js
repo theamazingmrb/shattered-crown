@@ -34,6 +34,16 @@ const AUDIO = (() => {
   };
 
   // ── Init ───────────────────────────────────────────────────
+  let levels = DATA.normalizeSettings();
+
+  function applySettings(settings) {
+    levels = settings;
+    if (!ctx || !masterGain) return;
+    masterGain.gain.value = levels.muted ? 0 : levels.masterVolume;
+    sfxGain.gain.value = levels.sfxVolume;
+    fadeMusic(musicEnabled && currentTrack ? 0.36 : 0, 0.1);
+  }
+
   function init() {
     if (ctx) return;
     try {
@@ -52,6 +62,7 @@ const AUDIO = (() => {
     musicGain.connect(masterGain);
     sfxGain.connect(masterGain);
     masterGain.connect(ctx.destination);
+    applySettings(levels);
     loadRealSfx();
   }
 
@@ -378,6 +389,7 @@ const AUDIO = (() => {
 
   // ── Music playback engine ──────────────────────────────────
   function fadeMusic(target, dur = 0) {
+    target *= levels.bgmVolume;
     if (!musicGain) return;
     musicGain.gain.cancelScheduledValues(ctx.currentTime);
     musicGain.gain.setValueAtTime(musicGain.gain.value, ctx.currentTime);
@@ -722,7 +734,7 @@ const AUDIO = (() => {
   function toggleSfx() { sfxEnabled = !sfxEnabled; return sfxEnabled; }
 
   return {
-    init, ensureCtx, installUnlock,
+    init, ensureCtx, installUnlock, applySettings,
     playMusic, stopMusic, crossfadeTo,
     sfx,
     toggleMusic, toggleSfx,

@@ -18,7 +18,10 @@ Ten years ago, the Starlight Crown shattered. Four shards scattered across the k
 - **Economy** — earn gold from battles, buy and sell at town shops
 - Three difficulty modes, discoverable enemy weaknesses (bestiary), and party banter
 - World exploration across a 12-act story with branching choices
-- Animated prologue cinematic, dialogue system, and a Web Audio soundtrack
+- Cinematic chapter cards, illustrated dialogue, and Retina Canvas artwork with cached terrain
+- Enemy intent badges and threatened tiles preview attacks before they land
+- Knockouts leave wounds that reduce maximum HP by 15%. Town sanctuaries heal the party and clear wounds.
+- Offline installation through the browser on HTTPS or localhost
 - Rendering blends rich procedural Canvas art with CC0 Kenney sprite/audio assets
 
 ## How to Play
@@ -32,7 +35,8 @@ Ten years ago, the Starlight Crown shattered. Four shards scattered across the k
 3. Use **WASD** or **Arrow Keys** to move
 4. **Enter** or **Space** to interact / advance dialogue (talk to a town shopkeeper to trade)
 5. **Tab** or **I** to open the menu
-6. In battle: click a unit's action, then a target; ↑↓ and Enter drive the shop
+6. In battle, choose an action and a target. Press **Escape** or **☰** to pause, quick-save, or quick-load the current encounter.
+7. Open **Settings** from the title or party menu to change combat speed, dialogue size, the touch deck, and audio levels.
 
 ### Touch controls
 
@@ -48,8 +52,11 @@ Run the dependency-free checks and JavaScript syntax gate from the project root.
 
 ```sh
 node tests/verify.mjs
+node tests/sim.mjs
 for f in js/*.js; do node --check "$f"; done
 ```
+
+The simulator drives all 12 battles through the in-game combat controls with a seeded tactical AI.
 
 For browser playtesting, use the no-cache server in [AGENTS.md](./AGENTS.md) and open a fresh tab. Check desktop keyboard and mouse, then touch at 390×844 and 844×390.
 
@@ -60,7 +67,9 @@ shattered-crown/
 ├── index.html
 ├── style.css
 ├── manifest.webmanifest
+├── sw.js
 ├── tests/verify.mjs
+├── tests/sim.mjs
 └── js/
     ├── data.js     # Story, enemies, items, prices, combat helpers (weakness/positioning)
     ├── input.js    # Keyboard, pointer and touch-deck input

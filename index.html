@@ -7,7 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <link rel="icon" type="image/png" href="assets/icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
   <title>Shattered Crown: Echoes of Valdris</title>
   <link rel="stylesheet" href="style.css">
@@ -29,8 +30,29 @@
         <button tabindex="-1" data-key="Tab" aria-label="Menu">☰</button>
       </div>
     </div>
+    <button id="battle-pause" type="button" hidden aria-label="Pause battle">Ⅱ <span>Pause</span></button>
     <p id="rotate-hint" hidden>Rotate for a larger battlefield</p>
   </div>
+  <dialog id="game-options" aria-labelledby="options-title">
+    <h2 id="options-title"></h2>
+    <section id="settings-controls">
+      <label>Battle speed <button type="button" data-setting="battleSpeed"></button></label>
+      <label>Text size <button type="button" data-setting="textSize"></button></label>
+      <label>Left-hand touch deck <button type="button" data-setting="leftHanded"></button></label>
+      <label>Master volume <input type="range" data-setting="masterVolume" min="0" max="1" step="0.05"></label>
+      <label>BGM volume <input type="range" data-setting="bgmVolume" min="0" max="1" step="0.05"></label>
+      <label>SFX volume <input type="range" data-setting="sfxVolume" min="0" max="1" step="0.05"></label>
+    </section>
+    <section id="pause-controls" hidden>
+      <button type="button" data-action="resume" autofocus>Resume</button>
+      <button type="button" data-action="save">Quick-Save Battle</button>
+      <button type="button" data-action="load">Quick-Load Battle</button>
+      <button type="button" data-setting="battleSpeed"></button>
+      <button type="button" data-setting="muted"></button>
+      <button type="button" data-action="title">Return to Title</button>
+    </section>
+    <button id="done-settings" type="button" data-action="resume">Done</button>
+  </dialog>
   <script src="js/data.js"></script>
   <script src="js/input.js"></script>
   <script src="js/audio.js"></script>

@@ -40,6 +40,7 @@ const WORLD = (() => {
     return act >= (npc.actMin ?? 0) && act <= (npc.actMax ?? Infinity);
   }
   let collectedChests = {};  // chestId -> bool
+  let terrainArt = null;
   let worldTime = 0;         // ms elapsed, for animations
 
   // Location name display
@@ -257,6 +258,10 @@ const WORLD = (() => {
       if (!npcAvailable(npc, act)) continue;
       const dist = Math.abs(npc.tx - player.tx) + Math.abs(npc.ty - player.ty);
       if (dist <= 1) {
+        if (npc.shrine) {
+          game?.healAtShrine?.((npc.tx+0.5)*TILE-Math.floor(camX), (npc.ty+0.5)*TILE-Math.floor(camY));
+          return;
+        }
         // Shopkeeper: open the merchant instead of dialogue (Phase 3a).
         if (npc.shop && game && game.openShop) {
           game.openShop(npc.shop.name || npc.name, npc.shop.stock || []);
@@ -291,11 +296,16 @@ const WORLD = (() => {
     const endTX   = Math.min(MAP_W, startTX + Math.ceil(VIEW_W/TILE) + 3);
     const endTY   = Math.min(MAP_H, startTY + Math.ceil(VIEW_H/TILE) + 3);
 
-    for (let ty = startTY; ty < endTY; ty++) {
-      for (let tx = startTX; tx < endTX; tx++) {
-        drawTile(tx, ty);
-      }
+    if (!terrainArt) {
+      terrainArt = SPRITES.layer(MAP_W*TILE, MAP_H*TILE, ink => {
+        for (let ty = 0; ty < MAP_H; ty++) {
+          for (let tx = 0; tx < MAP_W; tx++) drawTile(ink, tx, ty);
+        }
+      });
     }
+    const sx = startTX*TILE, sy = startTY*TILE;
+    const width = (endTX-startTX)*TILE, height = (endTY-startTY)*TILE;
+    ctx.drawImage(terrainArt,sx*2,sy*2,width*2,height*2,sx,sy,width,height);
 
     // Ambient tile-based particle pass (motes, fireflies, dust)
     drawWorldAmbient(startTX, startTY, endTX, endTY);
@@ -423,71 +433,45 @@ const WORLD = (() => {
     ctx.fillStyle = vg; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   }
 
-  function drawTile(tx, ty) {
+  function drawTile(ctx, tx, ty) {
     const x = tx * TILE, y = ty * TILE;
     const tile = getTile(tx, ty);
     const color = DATA.TILE_COLORS[tile] || '#ff00ff';
 
     ctx.fillStyle = color;
     ctx.fillRect(x, y, TILE, TILE);
-    // Sprite texture base (Kenney Tiny Dungeon — CC0); procedural overlay draws on top
-    if (typeof SPRITES !== 'undefined') SPRITES.terrain(ctx, tile, x, y, TILE);
-
-    const t = worldTime * 0.001;
+    const t = 0;
+    const random = SPRITES.randomFrom(tx*2371+ty*4273);
     // Deterministic pseudo-random per tile for consistent variation
     const seed = (tx * 1999 + ty * 3571) & 0xffff;
     const srand = (seed % 100) / 100;
 
     switch (tile) {
-      case 1: { // grass — varied shading with wind-swayed blades
-        // Base shade variation
-        if ((tx*3+ty*7)%5 === 0) {
-          ctx.fillStyle = 'rgba(0,0,0,0.06)'; ctx.fillRect(x,y,TILE,TILE);
+      case 1:
+      case 2: {
+        const ground = ctx.createLinearGradient(x,y,x+TILE,y+TILE);
+        ground.addColorStop(0,tile === 1 ? '#506c47' : '#2f4e3b');
+        ground.addColorStop(1,tile === 1 ? '#345640' : '#26392f');
+        ctx.fillStyle = ground; ctx.fillRect(x,y,TILE,TILE);
+        SPRITES.grasses(ctx,x,y,TILE,random,12);
+        if (tile === 2) {
+          const center = x+15+(random()-0.5)*6;
+          ctx.fillStyle = '#152720a6';
+          ctx.beginPath(); ctx.ellipse(center+4,y+25,13,5,0,0,Math.PI*2); ctx.fill();
+          SPRITES.polygon(ctx,[[center-2,y+11],[center+3,y+11],[center+5,y+27],[center-4,y+27]],'#715642','#293227');
+          for (let branch = 0; branch < 5; branch++) {
+            const cx = center+Math.cos(branch*2.3)*6, cy = y+14+Math.sin(branch*2.3)*5;
+            const leaf = ctx.createRadialGradient(cx-3,cy-4,0,cx,cy,10);
+            leaf.addColorStop(0,branch%2 ? '#839558' : '#638750');
+            leaf.addColorStop(0.5,'#386746'); leaf.addColorStop(1,'#193e37');
+            ctx.fillStyle=leaf;
+            ctx.beginPath(); ctx.ellipse(cx,cy,9.5,8.5,0,0,Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#a3b47374';
+            for (let tip = 0; tip < 5; tip++) {
+              ctx.fillRect(cx-6+random()*10,cy-5+random()*7,1.7,1);
+            }
+          }
         }
-        if ((tx+ty)%3===0) {
-          ctx.fillStyle = 'rgba(0,80,0,0.12)';
-          ctx.fillRect(x+4, y+4, 6, 3); ctx.fillRect(x+18, y+20, 5, 3);
-        }
-        // Subtle flowers on some tiles
-        if ((tx*7+ty*13)%11 === 0) {
-          const flowerColor = (tx*ty)%3===0?'rgba(255,220,80,0.55)':((tx+ty*2)%3===0?'rgba(200,80,200,0.45)':'rgba(200,255,120,0.45)');
-          ctx.fillStyle = flowerColor;
-          ctx.beginPath(); ctx.arc(x+srand*14+4, y+srand*14+4, 2.5, 0, Math.PI*2); ctx.fill();
-        }
-        // Wind effect: swaying grass highlight
-        const windOffset = Math.sin(t*0.8 + tx*0.5 + ty*0.3) * 1.5;
-        if ((tx+ty*3)%4===0) {
-          ctx.strokeStyle = 'rgba(60,120,40,0.15)'; ctx.lineWidth=1;
-          ctx.beginPath();
-          ctx.moveTo(x+10, y+28); ctx.lineTo(x+10+windOffset, y+20);
-          ctx.moveTo(x+22, y+28); ctx.lineTo(x+22+windOffset, y+18);
-          ctx.stroke();
-        }
-        break;
-      }
-      case 2: { // forest — layered canopy with depth
-        // Dark base layer
-        ctx.fillStyle = '#0e2e0a';
-        ctx.beginPath(); ctx.arc(x+16, y+18, 14, 0, Math.PI*2); ctx.fill();
-        // Mid canopy
-        ctx.fillStyle = '#1e4a18';
-        ctx.beginPath(); ctx.arc(x+16, y+12, 11, 0, Math.PI*2); ctx.fill();
-        // Bright tip
-        ctx.fillStyle = '#27641f';
-        ctx.beginPath(); ctx.arc(x+16, y+7, 8, 0, Math.PI*2); ctx.fill();
-        // Highlight sparkle (occasional)
-        if ((tx*5+ty*11)%13 === 0) {
-          const leafAlpha = 0.15 + 0.12*Math.sin(t*1.2 + srand * 6);
-          ctx.fillStyle = `rgba(80,180,40,${leafAlpha})`;
-          ctx.beginPath(); ctx.arc(x+12, y+8, 3, 0, Math.PI*2); ctx.fill();
-          ctx.beginPath(); ctx.arc(x+20, y+10, 2, 0, Math.PI*2); ctx.fill();
-        }
-        // Roots / ground level
-        ctx.fillStyle = 'rgba(20,10,5,0.3)';
-        ctx.fillRect(x, y+24, TILE, 8);
-        // Magic glow
-        ctx.fillStyle = `rgba(0,180,100,${0.03+0.02*Math.sin(t*0.4+tx+ty)})`;
-        ctx.fillRect(x,y,TILE,TILE);
         break;
       }
       case 3: { // mountain — rocky with snow-capped peak
@@ -508,28 +492,8 @@ const WORLD = (() => {
         ctx.beginPath(); ctx.moveTo(x+16,y+10); ctx.lineTo(x+18,y+22); ctx.stroke();
         break;
       }
-      case 4: { // dirt path — worn with wheel tracks
-        // Subtle track marks
-        ctx.fillStyle = 'rgba(0,0,0,0.07)';
-        if ((tx*5+ty*11)%7<3) ctx.fillRect(x+5,y+5,7,5);
-        if ((tx*3+ty*9)%7<3)  ctx.fillRect(x+18,y+20,6,4);
-        // Wheel ruts (horizontal paths vs vertical)
-        const isHPath = getTile(tx-1,ty) === 4 || getTile(tx+1,ty) === 4;
-        const isVPath = getTile(tx,ty-1) === 4 || getTile(tx,ty+1) === 4;
-        ctx.strokeStyle = 'rgba(60,40,20,0.2)'; ctx.lineWidth=2;
-        if (isHPath) {
-          ctx.beginPath(); ctx.moveTo(x,y+10); ctx.lineTo(x+TILE,y+10); ctx.stroke();
-          ctx.beginPath(); ctx.moveTo(x,y+22); ctx.lineTo(x+TILE,y+22); ctx.stroke();
-        }
-        if (isVPath) {
-          ctx.beginPath(); ctx.moveTo(x+10,y); ctx.lineTo(x+10,y+TILE); ctx.stroke();
-          ctx.beginPath(); ctx.moveTo(x+22,y); ctx.lineTo(x+22,y+TILE); ctx.stroke();
-        }
-        // Pebbles
-        if (srand > 0.7) {
-          ctx.fillStyle = 'rgba(120,100,70,0.5)';
-          ctx.beginPath(); ctx.arc(x+srand*20+4, y+srand*16+8, 1.5, 0, Math.PI*2); ctx.fill();
-        }
+      case 4: {
+        SPRITES.flagstones(ctx,x,y,TILE,random,['#52463f','#9b8668','#88735e','#9a8066']);
         break;
       }
       case 5: { // village/town building
@@ -632,27 +596,12 @@ const WORLD = (() => {
         break;
       }
       case 9: { // deep water
-        // Wave animation
-        const waveT = t*1.2;
-        const w1 = ctx.createLinearGradient(x,y,x,y+TILE);
-        w1.addColorStop(0,'#142840'); w1.addColorStop(1,'#0a1830');
-        ctx.fillStyle = w1; ctx.fillRect(x,y,TILE,TILE);
-        // Wave lines
-        ctx.strokeStyle = `rgba(60,120,200,${0.25+0.15*Math.sin(waveT+tx*0.5)})`;
-        ctx.lineWidth = 1;
-        for (let wi=0;wi<3;wi++) {
-          const wy = y+6+wi*9;
-          ctx.beginPath();
-          ctx.moveTo(x, wy+Math.sin(waveT+tx+wi)*1.5);
-          ctx.quadraticCurveTo(x+TILE/2, wy+Math.sin(waveT+tx+wi+1)*2, x+TILE, wy+Math.sin(waveT+tx+wi+2)*1.5);
-          ctx.stroke();
-        }
-        // Reflection glint
-        if ((tx*3+ty*7)%5===0) {
-          const glintAlpha = Math.max(0, Math.sin(t*2+srand*6)) * 0.3;
-          ctx.fillStyle = `rgba(180,220,255,${glintAlpha})`;
-          ctx.beginPath(); ctx.ellipse(x+srand*20+4, y+srand*12+4, 3, 1, 0.3, 0, Math.PI*2); ctx.fill();
-        }
+        const water = ctx.createLinearGradient(x,y,x+TILE,y+TILE);
+        water.addColorStop(0,'#306471'); water.addColorStop(1,'#183a52');
+        ctx.fillStyle = water; ctx.fillRect(x,y,TILE,TILE);
+        ctx.strokeStyle = '#92ccd465'; ctx.lineWidth = 1.1;
+        if (getTile(tx-1,ty) !== 9) ctx.strokeRect(x+0.7,y,0.6,TILE);
+        if (getTile(tx,ty-1) !== 9) ctx.strokeRect(x,y+0.7,TILE,0.6);
         break;
       }
       case 10: { // observatory — dome with celestial trackers
@@ -742,12 +691,10 @@ const WORLD = (() => {
             }
           }
         } else if (tile === 9) {
-          // Water: surface light caustics
-          const cx2 = bx + 16 + Math.sin(t * 1.2 + sx * 5) * 6;
-          const cy2 = by + 16 + Math.cos(t * 0.9 + sx2 * 4) * 4;
-          ctx.beginPath(); ctx.arc(cx2, cy2, 2.5 + Math.sin(t * 2 + sx) * 1, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(180,230,255,${0.12 + 0.1 * Math.sin(t * 1.8 + sx)})`;
-          ctx.fill();
+          SPRITES.waterShine(ctx,bx,by,TILE,t);
+        } else if (tile === 5) {
+          SPRITES.halo(ctx,bx+8,by+19,14+Math.sin(t*4+sx)*2,'#ffbb6872');
+          SPRITES.halo(ctx,bx+23,by+19,14+Math.sin(t*3+sx)*2,'#ffbb6872');
         } else if (tile === 4) {
           // Path: dust motes
           if ((seed % 5) === 0) {
@@ -843,15 +790,18 @@ const WORLD = (() => {
       ctx.fill();
     }
 
-    // "!" indicator with glow
-    ctx.shadowColor = 'rgba(255,220,50,0.8)';
-    ctx.shadowBlur  = 8 * pulse;
-    ctx.fillStyle   = `rgba(255,220,50,${pulse})`;
-    ctx.font        = 'bold 11px Arial';
-    ctx.textAlign   = 'center'; ctx.textBaseline = 'bottom';
-    ctx.fillText('!', x, y - 9);
-    ctx.shadowBlur  = 0;
-    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    drawMapMarker(x,y-15,'!',pulse);
+  }
+
+  function drawMapMarker(x,y,glyph,alpha = 1) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 1.1;
+    SPRITES.polygon(ctx,[[x-7,y-6],[x+7,y-6],[x+7,y+4],[x,y+8],[x-7,y+4]],'#201628','#f5cf85');
+    ctx.fillStyle = '#ffdf9d'; ctx.font = 'bold 10px Arial';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(glyph,x,y);
+    ctx.restore();
   }
 
   function drawNPC(npc) {
@@ -862,6 +812,15 @@ const WORLD = (() => {
     const phase = (npc.tx * 7 + npc.ty * 13) % 100 / 100 * Math.PI * 2;
     const bob   = Math.sin(t * 1.4 + phase) * 1.5;  // gentle bob
     const pulse = 0.88 + 0.12 * Math.sin(t * 1.1 + phase);
+
+    if (npc.shrine) {
+      SPRITES.halo(ctx,x,y,27+Math.sin(t)*3,'#ffcd7696');
+      ctx.lineWidth = 1.25;
+      SPRITES.polygon(ctx,[[x-10,y+8],[x-8,y+3],[x-5,y+3],[x-4,y-12],[x,y-17],[x+5,y-12],[x+6,y+3],[x+9,y+3],[x+11,y+8]],'#7d694e','#352c29');
+      SPRITES.rune(ctx,x,y-5,4,'#ffde8a');
+      drawMapMarker(x,y-21,'✦');
+      return;
+    }
 
     // Ground shadow (slightly offset by bob)
     ctx.beginPath(); ctx.ellipse(x, y + 13 - bob * 0.3, 9, 3.8, 0, 0, Math.PI * 2);
@@ -890,24 +849,7 @@ const WORLD = (() => {
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
 
-    // "?" speech bubble
-    const qAlpha = 0.55 + 0.45 * Math.sin(t * 1.8 + phase);
-    ctx.fillStyle = `rgba(255,255,200,${qAlpha * 0.85})`;
-    ctx.beginPath();
-    ctx.roundRect ? ctx.roundRect(x - 8, y - 27 - bob, 16, 12, 3) : ctx.fillRect(x - 8, y - 27 - bob, 16, 12);
-    ctx.fill();
-    // Bubble tail
-    ctx.beginPath();
-    ctx.moveTo(x - 3, y - 16 - bob);
-    ctx.lineTo(x + 3, y - 16 - bob);
-    ctx.lineTo(x,     y - 12 - bob);
-    ctx.closePath();
-    ctx.fillStyle = `rgba(255,255,200,${qAlpha * 0.85})`; ctx.fill();
-
-    ctx.fillStyle = `rgba(80,60,20,${qAlpha})`;
-    ctx.font      = 'bold 10px Arial';
-    ctx.fillText('?', x, y - 21 - bob);
-    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    drawMapMarker(x,y-20-bob,npc.shop ? '¤' : '?',0.9+pulse*0.1);
   }
 
   function drawPlayer() {
@@ -925,20 +867,7 @@ const WORLD = (() => {
     ctx.beginPath(); ctx.arc(cx, cy, ringR, 0, Math.PI*2);
     ctx.strokeStyle = `rgba(255,220,50,${ringAlpha})`; ctx.lineWidth = 2; ctx.stroke();
 
-    // Character sprite (Kenney tile 84 — purple mage); blob as fallback
-    if (typeof SPRITES === 'undefined' || !SPRITES.player(ctx, player.px, player.py, TILE)) {
-      ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI*2);
-      const pGrad = ctx.createRadialGradient(cx-3, cy-3, 2, cx, cy, 13);
-      pGrad.addColorStop(0, '#6699ff');
-      pGrad.addColorStop(1, '#2255aa');
-      ctx.fillStyle = pGrad; ctx.fill();
-      ctx.strokeStyle = '#88ccff'; ctx.lineWidth = 2; ctx.stroke();
-      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(cx, cy-10); ctx.lineTo(cx, cy+10); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx-6, cy-3); ctx.lineTo(cx+6, cy-3); ctx.stroke();
-      ctx.beginPath(); ctx.arc(cx, cy+10, 2, 0, Math.PI*2);
-      ctx.fillStyle = '#ffdd44'; ctx.fill();
-    }
+    SPRITES.drawHero(ctx,'kael',cx,cy+Math.sin(t*1.8)*0.65,38,player.facing === 'left');
   }
 
   function getLocationName(tx, ty, actProgress) {

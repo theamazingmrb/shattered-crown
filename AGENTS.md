@@ -23,9 +23,10 @@ A browser tactical-RPG built with **vanilla JavaScript + HTML5 Canvas**. No depe
     s.TCPServer(('',8991),H).serve_forever()"
   ```
 - Then open `http://localhost:8991/index.html`.
-- Run both dependency-free checks from the project root:
+- Run the dependency-free checks from the project root:
   ```sh
   node tests/verify.mjs
+  node tests/sim.mjs
   for f in js/*.js; do node --check "$f"; done
   ```
 - Drive the affected flow in a browser and watch the console. Check desktop keyboard and mouse and touch at 390×844 and 844×390. The `DATA` combat helpers (`counterMult`, `backAttackMult`, `isFlanked`, `adjacentAllies`, `getBanter`) are also callable from the console.
@@ -39,7 +40,7 @@ Scripts load in this exact order (see `index.html`) — later files depend on ea
 data.js → input.js → audio.js → ui.js → sprites.js → world.js → battle.js → main.js
 ```
 
-Each module is an IIFE exposing one global (`DATA`, `INPUT`, `AUDIO`, `UI`, `SPRITES`, `WORLD`, `BATTLE`, `GAME`). Canvas is 900×620. States: `PROLOGUE | TITLE | WORLD | DIALOGUE | BATTLE | MENU | GAMEOVER | ENDING`.
+Each module is an IIFE exposing one global (`DATA`, `INPUT`, `AUDIO`, `UI`, `SPRITES`, `WORLD`, `BATTLE`, `GAME`). Canvas uses 900×620 logical coordinates with a DPR-scaled backing buffer. Static battlefield and overworld terrain render into cached offscreen canvases. States: `PROLOGUE | TITLE | WORLD | DIALOGUE | BATTLE | MENU | GAMEOVER | ENDING`.
 
 | File | Responsibility |
 |---|---|
@@ -68,7 +69,7 @@ See `UPGRADE_PLAN.md` for the full phased plan and status.
 - **Match the surrounding style.** Terse comments, IIFE modules, no semicolyphobia — mirror the file you're in.
 - Player battle sprites and the hand-coded portraits (Kael/Lyra/Theron/Sera) are bespoke — **do not** replace them with Kenney sprites. Enemy sprites use Kenney.
 - `main.js` historically had duplicate hoisted functions where the *second* declaration wins (a trap). If you see two `function foo`, the later one is live.
-- Battle-only state (Momentum, Stagger, Latent) is **not** saved; it resets each battle. The save format is versioned — default-fill new fields so old saves still load.
+- Battle-only state (Momentum, Stagger, Latent, intent) resets each encounter and belongs only in battle snapshots. Campaign Save v2.2 keeps party wounds and settings. Default-fill new fields for older saves.
 - Banter (`DATA.getBanter(trigger, present)`) must be filtered by who's actually in the fight. Battle 1 is intentionally Kael-only.
 - Keep `README.md` (human-facing) and this file (agent-facing) in sync on the basics.
 

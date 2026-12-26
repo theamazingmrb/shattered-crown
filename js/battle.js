@@ -14,7 +14,7 @@ const BATTLE = (() => {
   const GRID_ROWS = 7;
   const CELL      = 52;
   const GRID_X    = 8;
-  const GRID_Y    = 35;
+  const GRID_Y    = 54;
   const PANEL_X   = GRID_X + GRID_COLS * CELL + 6;  // right panel x
   const PANEL_W   = 900 - PANEL_X - 4;
 
@@ -23,6 +23,8 @@ const BATTLE = (() => {
   let currentUnitIdx  = -1;
   let phase = 'init'; // init|playerMenu|playerMove|playerTarget|playerItems|itemTarget|enemyTurn|victory|defeat|animating|vChoice
   let background      = 'village';
+  let battleLabel      = '';
+  let waterTiles       = [];
   let terrainMap      = {};   // "col,row" -> terrain type
   let dynamicTerrainTick = 0;
   let difficulty      = 'normal';  // Difficulty mode for damage calculations
@@ -39,7 +41,6 @@ const BATTLE = (() => {
   let pendingCell      = null;
   let skillPage = 0;
   let battleId = null;
-  let clearedQuickSaveId = null;
   const QUICK_SAVE_KEY = 'shattered_crown_battle_save';
   const SKILLS_PER_PAGE = 5;
 
@@ -65,9 +66,26 @@ const BATTLE = (() => {
 
   // Visual: screen flash
   let flashAlpha = 0, flashColor = '#ffffff';
-  let flashTimer = 0;
+  let flashTimer = 0, flashPeak = 0;
   // Hit-stop: ms the sim stays frozen for impact
   let hitStopTimer = 0;
+  let effects = [];
+  let battleTimers = [];
+  let terrainArt = null;
+
+  function afterBattleTime(run, ms) {
+    battleTimers.push({ run, ms });
+  }
+
+  function tickBattleTimers(dt) {
+    const ready = [];
+    battleTimers = battleTimers.filter(timer => {
+      timer.ms -= dt;
+      if (timer.ms <= 0) ready.push(timer);
+      return timer.ms > 0;
+    });
+    for (const timer of ready) timer.run();
+  }
 
   // Turn queue preview (next 8)
   let turnQueue = [];
@@ -101,6 +119,9 @@ const BATTLE = (() => {
   // ── Setup ────────────────────────────────────────────────────
   function startBattle(battleDef, partyState, cb, difficultyMode, consumables) {
     units           = [];
+    effects = [];
+    battleTimers = [];
+    terrainArt = null;
     battleId        = battleDef.id;
     pendingCell     = null;
     hoveredUnit     = null;
@@ -112,6 +133,8 @@ const BATTLE = (() => {
     targetHighlight = [];
     pendingMove     = null;
     background      = battleDef.background || 'village';
+    battleLabel     = battleDef.label;
+    waterTiles      = (battleDef.terrain || []).filter(tile => tile.type === 'water');
     onBattleEnd     = cb;
     battleTurnCount = 0;
     globalTurn      = 0;
@@ -124,6 +147,7 @@ const BATTLE = (() => {
     bossEndsAtOneHP   = battleDef.bossEndsAtOneHP || null;
     dynamicTerrainTick = 0;
     flashAlpha = 0;
+    flashTimer = 0;
     hitStopTimer = 0;
     difficulty = difficultyMode || 'normal';  // Store difficulty for damage calcs
     battleInventory = consumables ? {...consumables} : {};
@@ -141,7 +165,8 @@ const BATTLE = (() => {
       weaknessesFound: {},
     };
     battleLog = []; // Reset battle log
-    weather = battleDef.weather || null; // Set weather from battle definition
+    weather = battleDef.weather || null;
+    currentWeather = weather;
     weatherTimer = 0;
 
 
@@ -154,9 +179,9 @@ const BATTLE = (() => {
     }
 
     // Place party
-    const partyFilter = battleDef.partyOverride
-      ? partyState.filter(p => battleDef.partyOverride.includes(p.name.toLowerCase()))
-      : partyState.filter(p => !p.dead);
+    const reserve = battleDef.theron_reinforcement && partyState.find(p => p.name === 'Theron' && !p.dead);
+    const partyFilter = partyState.filter(member => !member.dead && member !== reserve &&
+      (!battleDef.partyOverride || battleDef.partyOverride.includes(member.name.toLowerCase())));
 
     // Names of characters actually in this battle — used to filter banter so
     // absent party members don't chime in (e.g. Lyra in the Kael-only fight).
@@ -165,7 +190,7 @@ const BATTLE = (() => {
     // ── Battle start banter ─────────────────────────────────────
     const startBanter = DATA.getBanter('battleStart', presentNames);
     if (startBanter) {
-      setTimeout(() => {
+      afterBattleTime(() => {
         UI.showBattleQuote(startBanter.speaker, startBanter.text, 2500);
       }, 600);
     }
@@ -198,6 +223,9 @@ const BATTLE = (() => {
       u.row = eDef.row !== undefined ? eDef.row : evenlySpace(battleDef.enemies.length, GRID_ROWS)[i];
       u.ct  = 0;
       u.isPlayer = false;
+      if (tmpl.isBoss || tmpl.aiType === 'boss') {
+        u.portrait = /vareth/i.test(u.name) ? 'vareth' : /aldric/i.test(u.name) ? 'aldric' : 'captain';
+      }
       u.buffs = []; u.statusEffects = [];
       u.shieldActive = false; u.shieldPct = 0;
       u.barrierActive = false;
@@ -210,14 +238,15 @@ const BATTLE = (() => {
       u.guardMax = tmpl.guardMax || 0;
       u.guard    = u.guardMax;
       u.staggered = false;
+      u.intentCycle = i;
       u.facing = 'L';           // enemies start facing left (toward party)
       units.push(u);
     });
 
     // Theron reinforcement (battle3)
-    if (battleDef.theron_reinforcement) {
+    if (reserve) {
       units._theronReinforceScheduled = true;
-      units._theronReinforceUnit = partyState.find(p => p.name === 'Theron');
+      units._theronReinforceUnit = reserve;
     }
 
     phase = 'init';
@@ -245,9 +274,10 @@ const BATTLE = (() => {
   // ── Turn queue ───────────────────────────────────────────────
   function buildTurnQueue() {
     // Simulate CT advancement without consuming the real buffs or stagger.
+    refreshIntents();
     const actingEnemy = phase === 'enemyTurn' ? units[currentUnitIdx] : null;
     const sim = units.filter(u => !u.dead).map(u => ({
-      name: u.name, color: u.color, spd: u.spd, ct: u.ct, isPlayer: u.isPlayer,
+      name: u.name, color: u.color, portrait: u.portrait, spd: u.spd, ct: u.ct, isPlayer: u.isPlayer,
       buffs: u.buffs.filter(b => b.stat === 'spd').map(b => ({ ...b })),
       skip: !u.isPlayer && u !== actingEnemy && u.staggerSkipPending,
     }));
@@ -261,7 +291,7 @@ const BATTLE = (() => {
           s.ct = 0;
           tickBuffs(s);
           if (s.skip) s.skip = false;
-          else turnQueue.push({ name: s.name, color: s.color, isPlayer: s.isPlayer });
+          else turnQueue.push({ name: s.name, color: s.color, portrait: s.portrait, isPlayer: s.isPlayer });
           // advanceCT starts the next scan from the first unit.
           break;
         }
@@ -292,6 +322,7 @@ const BATTLE = (() => {
     hoveredUnit = null;
     if (unit.isPlayer) INPUT.clearClicks();
     // Tick statuses BEFORE acting
+    if (unit.evasionTurns > 0 && --unit.evasionTurns === 0) unit.evasionBonus = 0;
     tickStatusEffects(unit);
     if (unit.dead) { advanceCT(); return; }
 
@@ -301,12 +332,15 @@ const BATTLE = (() => {
       const theronTmpl = units._theronReinforceUnit;
       if (theronTmpl) {
         const u = deepClone(theronTmpl);
-        u.col = 0; u.row = 3;
-        u.ct  = 0; u.isPlayer = true;
+        const entry = getUnitAt(0,3) && getMoveRange({ col:0, row:3, move:3 })[0];
+        u.col = entry ? entry.col : 0;
+        u.row = entry ? entry.row : 3;
+        u.ct  = 0; u.isPlayer = true; u.facing = 'R';
+        u.momentum = 1; u.latent = 0;
         u.hasActedThisRound = false;
         units.push(u);
         UI.showNotif('Theron arrives!', '#ff4444', 2000);
-        UI.spawnParticles(GRID_X + 0*CELL + CELL/2, GRID_Y + 3*CELL + CELL/2, 'fire', 12);
+        UI.spawnParticles(GRID_X + (u.col+0.5)*CELL, GRID_Y + (u.row+0.5)*CELL, 'fire', 12);
       }
     }
 
@@ -417,7 +451,7 @@ const BATTLE = (() => {
     }
     unit.statusEffects = newSE;
     tickBuffs(unit);
-    if (unit.hp <= 0) unit.dead = true;
+
   }
 
   function tickBuffs(unit) {
@@ -455,9 +489,9 @@ const BATTLE = (() => {
       // Victory banter
       const victoryBanter = DATA.getBanter('victory', presentNames);
       if (victoryBanter) {
-        setTimeout(() => UI.showBattleQuote(victoryBanter.speaker, victoryBanter.text, 2500), 600);
+        afterBattleTime(() => UI.showBattleQuote(victoryBanter.speaker, victoryBanter.text, 2500), 600);
       }
-      setTimeout(() => {
+      afterBattleTime(() => {
         battleStats.duration = Math.floor((Date.now() - battleStats.startTime) / 1000);
         if (onBattleEnd) onBattleEnd('victory', units.filter(u => u.isPlayer), varethPowerAccepted, battleInventory, battleDrops, battleStats);
       }, 1400);
@@ -468,7 +502,7 @@ const BATTLE = (() => {
   }
 
   // ── Update ───────────────────────────────────────────────────
-  function update(dt) {
+  function update(dt, speed = 1) {
     if (phase === 'defeat') {
       if (INPUT.wasPressed('Enter') || INPUT.wasPressed(' ') || INPUT.consumeClick()) {
         if (onBattleEnd) onBattleEnd('defeat', null, false, null, null, battleStats);
@@ -479,15 +513,18 @@ const BATTLE = (() => {
     // (updated below) so the frozen frame still reads as a deliberate punch.
     if (hitStopTimer > 0) {
       hitStopTimer -= dt;
-      if (flashTimer > 0) { flashTimer -= dt; flashAlpha = Math.max(0, flashTimer / 200); }
+      if (flashTimer > 0) { flashTimer -= dt; flashAlpha = Math.max(0, flashTimer / 200) * flashPeak; }
       UI.updateShake();
       return;
     }
 
+    dt *= speed;
+    tickBattleTimers(dt);
+    effects = effects.filter(effect => (effect.life -= dt) > 0);
     pulseT += dt * 0.003;
     if (flashTimer > 0) {
       flashTimer -= dt;
-      flashAlpha = Math.max(0, flashTimer / 200);
+      flashAlpha = Math.max(0, flashTimer / 200) * flashPeak;
     }
     dynamicTerrainTick += dt;
 
@@ -526,7 +563,6 @@ const BATTLE = (() => {
       return ft.life > 0;
     });
 
-    UI.updateParticles(dt);
     UI.updateProjectiles(dt);
     UI.updateShake();
     UI.updateBattleQuote(dt);  // Update battle banter quotes
@@ -591,13 +627,14 @@ const BATTLE = (() => {
       cu.col = col; cu.row = row;
       moveHighlight = [];
       pendingMove = { col, row };
+      refreshIntents();
       phase = 'playerMenu';
     } else if (phase === 'playerTarget') {
       executeSkill(cu, selectedSkillKey, col, row);
     } else if (phase === 'itemTarget' && cell.unit && useConsumable(cu, selectedItemKey, cell.unit)) {
       if (checkBattleOver()) return;
       phase = 'animating';
-      setTimeout(cancelTargeting, 400);
+      afterBattleTime(cancelTargeting, 400);
     }
   }
 
@@ -990,6 +1027,9 @@ const BATTLE = (() => {
   function executeSkill(caster, skKey, targetCol, targetRow) {
     const sk = DATA.SKILLS[skKey];
     if (!sk) return endPlayerTurn();
+    if (sk.type === 'magic' || sk.type === 'heal') {
+      addImpact('spell', caster, caster, sk.type === 'heal' ? '#c4ffd5' : '#c4a6ff', 410);
+    }
 
     caster.mp = Math.max(0, caster.mp - sk.mp);
 
@@ -1050,7 +1090,7 @@ const BATTLE = (() => {
               const critBanter = DATA.getBanter('criticalHit', [caster.name])
                               || DATA.getBanter('criticalHit', presentNames);
               if (critBanter) {
-                setTimeout(() => UI.showBattleQuote(critBanter.speaker, critBanter.text, 2000), 300);
+                afterBattleTime(() => UI.showBattleQuote(critBanter.speaker, critBanter.text, 2000), 300);
               }
             }
           }
@@ -1230,7 +1270,7 @@ const BATTLE = (() => {
         phase = 'victory';
         clearQuickSave();
         INPUT.clearClicks();
-        setTimeout(() => {
+        afterBattleTime(() => {
           battleStats.duration = Math.floor((Date.now() - battleStats.startTime) / 1000);
           if (onBattleEnd) onBattleEnd('victory', units.filter(u => u.isPlayer), varethPowerAccepted,
             battleInventory, battleDrops, battleStats);
@@ -1503,7 +1543,8 @@ const BATTLE = (() => {
     addFloat(target, 'BREAK!', '#ff5566');
     flashBang('#ff88aa', 0.4);
     UI.screenShake(6, 5);
-    hitStop(90);
+    hitStop(68);
+    addImpact('break', target, target, '#ff7187', 440);
     if (typeof AUDIO !== 'undefined') AUDIO.sfx.break();
     addBattleLog(`${target.name} was BROKEN!`, 'status');
   }
@@ -1581,6 +1622,15 @@ const BATTLE = (() => {
 
     applyRawDamage(target, dmg);
 
+    if (dmg > 0 && caster.col != null) {
+      const melee = dmgType === 'physical' && Math.abs(caster.col - target.col) + Math.abs(caster.row - target.row) <= 2;
+      addImpact(melee ? 'slash' : 'spell', caster, target, melee ? '#ffdf9b' : '#b5caff', melee ? 260 : 365);
+      if (dmg >= 30 || target.dead) {
+        hitStop(target.dead ? 64 : 48);
+        UI.screenShake(5, 5, target.col - caster.col, target.row - caster.row);
+      }
+    }
+
     // Track battle stats
     if (caster && caster.name) {
       battleStats.damageDealt[caster.name] = (battleStats.damageDealt[caster.name] || 0) + dmg;
@@ -1622,7 +1672,7 @@ const BATTLE = (() => {
 
     // Kill impact — a satisfying beat when a unit falls
     if (target.dead) {
-      hitStop(80); UI.screenShake(5, 5);
+      hitStop(65);
       UI.spawnParticles(GRID_X+target.col*CELL+CELL/2, GRID_Y+target.row*CELL+CELL/2,
         target.isPlayer ? 'magic' : 'fire', 14);
     }
@@ -1665,20 +1715,23 @@ const BATTLE = (() => {
       // Ally death banter — a living survivor reacts (not the one who fell).
       if (target.isPlayer) {
         const survivors = units.filter(u => u.isPlayer && !u.dead && u.name !== target.name).map(u => u.name);
-        const deathBanter = DATA.getBanter('allyDeath', survivors);
+        const deathBanter = survivors.length && DATA.getBanter('allyDeath', survivors);
         if (deathBanter) {
-          setTimeout(() => UI.showBattleQuote(deathBanter.speaker, deathBanter.text, 2500), 400);
+          afterBattleTime(() => UI.showBattleQuote(deathBanter.speaker, deathBanter.text, 2500), 400);
         }
       }
     }
 
-    if (dmg >= 40) { UI.screenShake(3, 3); }
   }
 
   function applyRawDamage(unit, dmg) {
     unit.hp = Math.max(0, unit.hp - dmg);
     if (unit.hp <= 0 && !unit.dead) {
       unit.dead = true;
+      if (unit.isPlayer && !unit.wounded) {
+        unit.wounded = true;
+        unit.maxHp = Math.max(1, Math.floor(unit.maxHp * 0.85));
+      }
       buildTurnQueue();
     }
   }
@@ -1800,143 +1853,102 @@ const BATTLE = (() => {
       endEnemyTurn(); return;
     }
 
-    const ai = eu.aiType || 'aggressive';
-    const players = units.filter(u => u.isPlayer && !u.dead);
-    const enemies = units.filter(u => !u.isPlayer && !u.dead);
-
-    if (players.length === 0) { checkBattleOver(); return; }
-
-    // Multi-action for Vareth
-    const actCount = eu.actionsPerTurn || 1;
-    for (let act = 0; act < actCount; act++) {
-      if (eu.dead || players.every(p=>p.dead)) break;
-      doSingleEnemyAction(eu, ai, players, enemies);
+    for (let act = 0; act < (eu.actionsPerTurn || 1); act++) {
+      if (eu.dead || phase === 'victory' || phase === 'defeat') break;
+      const intent = act === 0 ? eu.intent : predictEnemyIntent(eu);
+      if (intent) doSingleEnemyAction(eu, intent);
+      eu.intentCycle = (eu.intentCycle || 0) + 1;
     }
-
     endEnemyTurn();
   }
 
-  function doSingleEnemyAction(eu, ai, players, enemies) {
-    // Choose skill
-    let skKey = null;
-    if (ai === 'support') {
-      // Prioritize buffing/debuffing
-      const supportSkills = (eu.skills || []).filter(k => {
-        const s = DATA.SKILLS[k]; return s && (s.type==='buff' || s.type==='debuff');
-      });
-      if (supportSkills.length > 0 && Math.random() < 0.6) {
-        skKey = supportSkills[Math.floor(Math.random() * supportSkills.length)];
-      }
+  function predictEnemyIntent(unit) {
+    if (unit.isPlayer || unit.dead || unit.staggerSkipPending ||
+        unit.statusEffects.some(effect => ['stun', 'freeze', 'berserk'].includes(effect.type) && effect.turnsLeft > 1)) return null;
+    const players = units.filter(u => u.isPlayer && !u.dead);
+    if (!players.length) return null;
+    const distance = (a, b) => Math.abs(a.col - b.col) + Math.abs(a.row - b.row);
+    const allies = units.filter(u => !u.isPlayer && !u.dead && distance(unit, u) > 0);
+    const skills = unit.skills.filter(key => {
+      const skill = DATA.SKILLS[key];
+      return skill && !['passive', 'move'].includes(skill.type) && skill.effect !== 'steal' &&
+        ((skill.target !== 'adjAlly' && skill.effect !== 'guardAlly') ||
+          allies.some(ally => distance(unit, ally) <= 2));
+    });
+    const skillKey = skills[(unit.intentCycle || 0) % skills.length];
+    const skill = DATA.SKILLS[skillKey];
+    if (!skill) return null;
+    const area = ['allPlayers', 'aoe2'].includes(skill.target);
+    const type = skill.type === 'buff' ? 'buff' : area ? 'aoe' : skill.type === 'physical' ? 'attack' : 'skill';
+    const tactical = ['boss', 'tactical'].includes(unit.aiType);
+    let target = [...players].sort((a, b) => tactical ? a.hp - b.hp || distance(unit, a) - distance(unit, b)
+      : distance(unit, a) - distance(unit, b) || a.hp - b.hp)[0];
+    let origin = unit;
+    if (type === 'buff') {
+      target = skill.target === 'adjAlly' || skill.effect === 'guardAlly'
+        ? allies.find(ally => distance(unit, ally) <= 2) : unit;
+    } else if (skill.target !== 'allPlayers' && distance(unit, target) > (skill.range || (area ? 2 : 1))) {
+      origin = getMoveRange(unit).reduce((best, cell) => distance(cell, target) < distance(best, target) ? cell : best, unit);
     }
-    if (!skKey) {
-      // Pick from skills
-      const offSkills = (eu.skills || []).filter(k => {
-        const s = DATA.SKILLS[k]; return s && (s.type==='physical'||s.type==='magic'||s.type==='debuff');
-      });
-      if (offSkills.length > 0) skKey = offSkills[Math.floor(Math.random() * offSkills.length)];
-      else skKey = (eu.skills||[])[0];
-    }
-    if (!skKey) return;
-    const sk = DATA.SKILLS[skKey];
-    if (!sk) return;
+    const threatenedCells = DATA.enemyThreatCells(skill, origin, target, GRID_COLS, GRID_ROWS);
+    const advances = !threatenedCells.length && type !== 'buff';
+    return {
+      type, skillKey, label: advances ? 'Advance' : skill.name,
+      targetCol: target.col, targetRow: target.row,
+      moveCol: origin.col, moveRow: origin.row, threatenedCells,
+    };
+  }
 
-    // Choose target
-    let target = null;
-    if (ai === 'tactical' || ai === 'boss') {
-      // Target lowest HP, prioritise healers
-      const healers = players.filter(p => p.class && p.class.toLowerCase().includes('heal'));
-      target = healers.length > 0 ? healers[0] : players.reduce((a,b) => a.hp < b.hp ? a : b, players[0]);
+  function refreshIntents() {
+    for (const unit of units) {
+      if (!unit.isPlayer) unit.intent = predictEnemyIntent(unit);
+    }
+  }
+
+  function doSingleEnemyAction(enemy, intent) {
+    const skill = DATA.SKILLS[intent.skillKey];
+    if (intent.moveCol !== enemy.col) enemy.facing = intent.moveCol > enemy.col ? 'R' : 'L';
+    enemy.col = intent.moveCol;
+    enemy.row = intent.moveRow;
+    if (intent.type === 'buff') {
+      const ally = getUnitAt(intent.targetCol, intent.targetRow);
+      if (!ally) return;
+      if (skill.effect === 'shield') {
+        ally.shieldActive = true;
+        ally.shieldPct = skill.shieldPct;
+        addFloat(ally, 'SHIELD', '#8acbff');
+      } else if (skill.effect === 'atkBuff' || skill.effect === 'defBuff') {
+        ally.buffs.push({ stat: skill.effect.slice(0, 3), mult: 1 + skill.buffAmt, turnsLeft: skill.buffTurns });
+        addFloat(ally, skill.effect === 'atkBuff' ? 'ATK↑' : 'DEF↑', '#a6ffd4');
+      } else if (skill.effect === 'evasion') {
+        enemy.evasionBonus = skill.evasionAmt;
+        enemy.evasionTurns = skill.evasionTurns;
+        addFloat(enemy, 'EVASIVE', '#aaaaff');
+      } else if (skill.effect === 'guardAlly') {
+        ally.shieldActive = true;
+        ally.shieldPct = Math.max(ally.shieldPct || 0,0.35);
+        addFloat(ally, 'LOYALTY', '#ffe0a1');
+      }
     } else {
-      target = players[Math.floor(Math.random() * players.length)];
-    }
-
-    // Move toward target
-    const dist = Math.abs(eu.col-target.col) + Math.abs(eu.row-target.row);
-    const moveRange = (eu.move||3) + terrainMoveBonus(eu.col, eu.row);
-    if (dist > (sk.range||1) && dist > 1) {
-      const mr = getMoveRange(eu);
-      if (mr.length > 0) {
-        const best = mr.reduce((a,b) => {
-          const da = Math.abs(a.col-target.col)+Math.abs(a.row-target.row);
-          const db = Math.abs(b.col-target.col)+Math.abs(b.row-target.row);
-          return da < db ? a : b;
-        });
-        eu.col = best.col; eu.row = best.row;
-      }
-    }
-
-    // Boss: move to elevated terrain
-    if ((ai==='boss') && Math.random() < 0.4) {
-      const elev = Object.keys(terrainMap).filter(k => terrainMap[k]==='elevated').map(k=>{
-        const [c,r]=k.split(','); return {col:+c,row:+r};
-      });
-      if (elev.length > 0 && !getUnitAt(elev[0].col,elev[0].row)) {
-        eu.col = elev[0].col; eu.row = elev[0].row;
-      }
-    }
-
-    // Execute skill
-    const tBonus = terrainAtkBonus(eu.col, eu.row);
-    switch (sk.type) {
-      case 'physical': {
-        if (!target || target.dead) break;
-        const dmg = calcPhysDmg(eu, target, sk.mult, tBonus);
-        applyHit(eu, target, dmg, sk, 'physical');
-        break;
-      }
-      case 'magic': {
-        if (sk.target === 'allPlayers') {
-          for (const p of players) {
-            const dmg = calcMagDmg(eu, p, sk.mult, tBonus);
-            applyHit(eu, p, dmg, sk, 'magic');
-          }
-        } else if (!target || target.dead) { break; }
-        else {
-          const dmg = calcMagDmg(eu, target, sk.mult, tBonus);
-          applyHit(eu, target, dmg, sk, 'magic');
+      const bonus = terrainAtkBonus(enemy.col, enemy.row);
+      for (const { col, row } of intent.threatenedCells) {
+        const target = getUnitAt(col, row);
+        if (!target?.isPlayer) continue;
+        if (skill.type === 'physical') {
+          AUDIO.sfx.sword();
+          applyHit(enemy, target, calcPhysDmg(enemy, target, skill.mult, bonus), skill, 'physical');
+        } else if (skill.type === 'magic') {
+          AUDIO.sfx.magic();
+          applyHit(enemy, target, skill.fixedDmg ?? calcMagDmg(enemy, target, skill.mult, bonus), skill, 'magic');
+        } else {
+          applyStatusEffect(target, skill);
         }
-        break;
-      }
-      case 'debuff': {
-        if (sk.target === 'aoe2') {
-          for (const p of players) {
-            const r = 2;
-            if (Math.abs(p.col-eu.col)<=r && Math.abs(p.row-eu.row)<=r) applyStatusEffect(p, sk);
-          }
-        } else if (sk.target === 'allPlayers') {
-          for (const p of players) applyStatusEffect(p, sk);
-        } else if (target) { applyStatusEffect(target, sk); }
-        break;
-      }
-      case 'buff': {
-        // Enemy buff: target nearby ally
-        if (sk.effect === 'atkBuff' || sk.effect === 'defBuff') {
-          const ally = enemies.find(e2 => e2 !== eu && Math.abs(e2.col-eu.col)+Math.abs(e2.row-eu.row)<=2);
-          if (ally) {
-            ally.buffs.push({ stat: sk.effect==='atkBuff'?'atk':'def', mult:1+(sk.buffAmt||0.3), turnsLeft:sk.buffTurns||2 });
-            addFloat(ally, sk.effect==='atkBuff'?'ATK↑':'DEF↑', '#44ff44');
-          }
-        } else if (sk.effect === 'shield') {
-          const ally = enemies.find(e2 => e2 !== eu && Math.abs(e2.col-eu.col)<=1);
-          if (ally) { ally.shieldActive = true; ally.shieldPct = 0.5; addFloat(ally,'SHIELD','#4488ff'); }
-        } else if (sk.effect === 'evasion') {
-          eu.evasionBonus = sk.evasionAmt || 40; eu.evasionTurns = sk.evasionTurns || 2;
-          addFloat(eu,'EVASIVE','#aaaaff');
-        }
-        break;
-      }
-      case 'special': {
-        if (sk.effect === 'mpDrain' && target) applyStatusEffect(target, sk);
-        break;
       }
     }
-
-    // Check boss Vareth revive
-    if (eu.reviveAddsAt50 && !eu.reviveTriggered && eu.hp <= eu.maxHp * 0.5) {
-      eu.reviveTriggered = true;
-      reviveVoidShards(eu);
+    if (enemy.reviveAddsAt50 && !enemy.reviveTriggered && enemy.hp <= enemy.maxHp * 0.5) {
+      enemy.reviveTriggered = true;
+      reviveVoidShards(enemy);
     }
-
     checkBattleOver();
   }
 
@@ -1954,13 +1966,33 @@ const BATTLE = (() => {
       const saved = JSON.parse(localStorage.getItem(QUICK_SAVE_KEY));
       if (saved?.battleId === battleId) {
         localStorage.removeItem(QUICK_SAVE_KEY);
-        clearedQuickSaveId = battleId;
       }
     } catch (e) { /* Quick saves are optional. */ }
   }
 
+  function canQuickSave() {
+    return phase.startsWith('player') || phase === 'itemTarget' || phase === 'enemyTurn';
+  }
+
+  function readQuickSave() {
+    const snapshot = JSON.parse(localStorage.getItem(QUICK_SAVE_KEY));
+    if (!snapshot || snapshot.battleId !== battleId) return null;
+    const active = snapshot.units?.[snapshot.currentUnitIdx];
+    if (!active || active.dead || !snapshot.battleStats ||
+        !Array.isArray(snapshot.battleLog) || !snapshot.battleInventory ||
+        !snapshot.units.every(u => Number.isFinite(u.hp) && Array.isArray(u.buffs) && Array.isArray(u.statusEffects))) {
+      throw new Error('Invalid battle snapshot');
+    }
+    return snapshot;
+  }
+
+  function canQuickLoad() {
+    try { return canQuickSave() && !!readQuickSave(); }
+    catch (e) { return false; }
+  }
+
   function quickSave() {
-    if (!(phase.startsWith('player') || phase === 'itemTarget' || phase === 'enemyTurn')) {
+    if (!canQuickSave()) {
       UI.showNotif('Quick-save unavailable during this action.', '#ff6644', 2000);
       return;
     }
@@ -1975,7 +2007,6 @@ const BATTLE = (() => {
     };
     try {
       localStorage.setItem(QUICK_SAVE_KEY, JSON.stringify(saveData));
-      clearedQuickSaveId = null;
       UI.showNotif('Battle Saved!', '#88aaff', 2000);
     } catch (e) {
       UI.showNotif('Could not quick-save.', '#ff6644', 2000);
@@ -1983,22 +2014,22 @@ const BATTLE = (() => {
   }
 
   function quickLoad() {
-    if (phase === 'animating' || phase === 'vChoice' || UI.isDialogueActive()) {
+    if (!canQuickSave() || UI.isDialogueActive()) {
       UI.showNotif('Quick-load unavailable during this action.', '#ff6644', 2000);
       return;
     }
     try {
-      const data = JSON.parse(localStorage.getItem(QUICK_SAVE_KEY));
-      if ((data && data.battleId !== battleId) || (!data && clearedQuickSaveId && clearedQuickSaveId !== battleId)) {
-        UI.showNotif('Quick-save belongs to another battle.', '#ff6644', 2000);
-        return;
-      }
+      const data = readQuickSave();
       if (!data) {
-        UI.showNotif('No quick-save found!', '#ff6644', 2000);
+        UI.showNotif('No quick-save for this battle.', '#ff6644', 2000);
         return;
       }
-      const active = data.units?.[data.currentUnitIdx];
-      if (!active || active.dead || !data.battleStats) throw new Error('Invalid battle snapshot');
+      const active = data.units[data.currentUnitIdx];
+      battleTimers = [];
+      effects = [];
+      hitStopTimer = 0;
+      flashTimer = 0;
+      flashAlpha = 0;
 
       units = data.units;
       units._theronReinforceScheduled = !!data.reinforcement;
@@ -2021,7 +2052,7 @@ const BATTLE = (() => {
       hoveredUnit = null;
       UI.clearProjectiles();
       cancelTargeting();
-      pendingMove = data.pendingMove;
+      pendingMove = data.pendingMove || null;
       pendingBoost = data.pendingBoost;
       skillPage = 0;
       aiDelay = 380;
@@ -2052,7 +2083,8 @@ const BATTLE = (() => {
   // ── Flash / visual effects ───────────────────────────────────
   function flashBang(color, alpha) {
     flashColor = color || '#ffffff';
-    flashAlpha = alpha || 0.8;
+    flashPeak = alpha ?? 0.8;
+    flashAlpha = flashPeak;
     flashTimer = 200;
   }
 
@@ -2081,13 +2113,15 @@ const BATTLE = (() => {
     UI.applyShake();
 
     drawBackground();
-    drawGrid();
+    drawGridMotion();
+    drawGrade();
+    drawIntentTiles();
     drawTerrainHighlights();
     drawHighlights();
     drawPendingCell();
     drawUnits();
     drawWeather();
-    drawGrade();          // cinematic color grade + vignette over the diorama
+    drawImpacts();
     drawFloatingTexts();
     UI.drawParticles();
     UI.drawProjectiles();
@@ -2149,380 +2183,177 @@ const BATTLE = (() => {
     ctx.fillRect(0, 0, w, h);
   }
 
-  // ── Background drawing ───────────────────────────────────────
+  const SKIES = {
+    village: ['#100d25','#8c4a47','#201929','#ff915568','#7c65b663'],
+    forest: ['#081828','#376160','#131e2b','#8ed3ac46','#367aa141'],
+    town: ['#14162d','#745548','#231d29','#efbd7760','#895c9a50'],
+    selvara: ['#141b31','#935d56','#282135','#ffc28b68','#6a81b069'],
+    selvara_night: ['#0a1027','#514675','#141b30','#ac91ff5e','#6097c766'],
+    undercity: ['#110c24','#534068','#1b1829','#c48bf660','#54a2a050'],
+    castle_hall: ['#100c22','#654a6b','#1b1828','#ebbc865e','#6977a867'],
+    throne_room: ['#180d20','#813738','#211626','#ff785766','#794d7a55'],
+    vault_cracking: ['#10102e','#683b87','#1b1631','#cb66ff65','#616af463'],
+    vault_final: ['#0c0e2a','#76456f','#160f29','#ee6bbd57','#6165f764'],
+  };
+
   function drawBackground() {
-    const t = Date.now() * 0.001;
-    switch (background) {
-      case 'village': drawBgVillage(t); break;
-      case 'forest':  drawBgForest(t);  break;
-      case 'town':    drawBgTown(t);    break;
-      case 'selvara': drawBgSelvara(t); break;
-      case 'selvara_night': drawBgSelvaraNight(t); break;
-      case 'undercity': drawBgUndercity(t); break;
-      case 'castle_hall': drawBgCastleHall(t); break;
-      case 'throne_room': drawBgThrone(t); break;
-      case 'vault_cracking': drawBgVaultCracking(t); break;
-      case 'vault_final':    drawBgVaultFinal(t); break;
-      default: drawBgVillage(t);
-    }
-    // Roguelike floor tile texture over battle grid (Kenney CC0)
-    if (typeof SPRITES !== 'undefined') {
-      SPRITES.battleFloor(ctx, background, GRID_X, GRID_Y, CELL, GRID_COLS, GRID_ROWS, 0.42);
-    }
-  }
-
-  function drawBgVillage(t) {
-    const sky = ctx.createLinearGradient(0,0,0,520);
-    sky.addColorStop(0,'#080814'); sky.addColorStop(0.5,'#18140e'); sky.addColorStop(0.8,'#1a0f0a'); sky.addColorStop(1,'#0d0805');
-    ctx.fillStyle = sky; ctx.fillRect(0,0,900,520);
-    // Dark bottom area for UI separation
-    ctx.fillStyle = '#0a0505'; ctx.fillRect(0,520,900,100);
-    // Buildings silhouette - positioned higher
-    ctx.fillStyle = '#0d0503';
-    for (let i=0;i<7;i++) {
-      const bx=30+i*120, bh=140+i%3*40;
-      const by=520-bh;
-      ctx.fillRect(bx, by, 90, bh);
-      // Jagged top
-      ctx.beginPath(); ctx.moveTo(bx,by); ctx.lineTo(bx+22,by-25); ctx.lineTo(bx+45,by-15); ctx.lineTo(bx+68,by-28); ctx.lineTo(bx+90,by); ctx.fill();
-    }
-    // Fire glow - positioned higher, more subtle
-    for (let i=0;i<4;i++) {
-      const fx=80+i*200, fy=420+i%2*40;
-      const fg=ctx.createRadialGradient(fx,fy,6,fx,fy,45);
-      fg.addColorStop(0,`rgba(255,140,30,${0.35+0.15*Math.sin(t*2.5+i)})`);
-      fg.addColorStop(0.5,`rgba(200,60,20,${0.15+0.08*Math.sin(t*1.8+i)})`);
-      fg.addColorStop(1,'rgba(0,0,0,0)');
-      ctx.fillStyle=fg; ctx.fillRect(fx-45,fy-45,90,90);
-    }
-    // Embers - fewer, higher up
-    for (let i=0;i<12;i++) {
-      const ex=60+((t*25+i*67)%780), ey=180+i*22-((t*15+i*25)%200);
-      if (ey > 450) continue; // keep embers above UI area
-      const ea=0.3+0.3*Math.sin(t*3+i);
-      ctx.beginPath(); ctx.arc(ex,ey,1.2,0,Math.PI*2);
-      ctx.fillStyle=`rgba(255,100,30,${ea})`; ctx.fill();
-    }
-    // Bottom gradient fade for smooth transition
-    const fade = ctx.createLinearGradient(0,480,0,520);
-    fade.addColorStop(0,'rgba(0,0,0,0)'); fade.addColorStop(1,'rgba(10,5,5,0.9)');
-    ctx.fillStyle=fade; ctx.fillRect(0,480,900,40);
-  }
-
-  function drawBgForest(t) {
-    ctx.fillStyle='#070f06'; ctx.fillRect(0,0,900,620);
-    // Tree layers
-    for (let layer=0;layer<3;layer++) {
-      ctx.fillStyle = layer===0?'#040904':layer===1?'#081408':'#0d1e0c';
-      for (let i=0;i<16;i++) {
-        const tx2=(i*61+layer*200)%900, th=160+i%4*30+layer*40;
-        ctx.beginPath();
-        ctx.moveTo(tx2,620); ctx.lineTo(tx2-20-layer*5,620-th*0.35); ctx.lineTo(tx2,620-th); ctx.lineTo(tx2+20+layer*5,620-th*0.35);
-        ctx.closePath(); ctx.fill();
-      }
-    }
-    // Eerie green glow
-    const fg=ctx.createRadialGradient(450,310,40,450,310,320);
-    fg.addColorStop(0,`rgba(0,80,40,${0.12+0.05*Math.sin(t*0.5)})`);
-    fg.addColorStop(1,'rgba(0,0,0,0)');
-    ctx.fillStyle=fg; ctx.fillRect(0,0,900,620);
-    // Fireflies
-    for (let i=0;i<30;i++) {
-      const fa=0.3+0.7*Math.abs(Math.sin(t*1.5+i*0.8));
-      const fx=50+i*30+20*Math.sin(t*0.3+i), fy=100+i*15+30*Math.cos(t*0.4+i*0.7);
-      ctx.beginPath(); ctx.arc(fx%900,fy,2,0,Math.PI*2);
-      ctx.fillStyle=`rgba(180,255,100,${fa*0.5})`; ctx.fill();
-    }
-  }
-
-  function drawBgTown(t) {
-    ctx.fillStyle='#0e0e14'; ctx.fillRect(0,0,900,620);
-    ctx.fillStyle='#181828';
-    for (let r=0;r<22;r++) for (let c=0;c<15;c++) if ((r+c)%2===0) ctx.fillRect(c*64,r*30,63,29);
-    // Muddy ground
-    ctx.fillStyle='#2a1a0a';
-    ctx.fillRect(0,520,900,100);
-    // Torch lights
-    for (let i=0;i<5;i++) {
-      const tx2=80+i*180;
-      const tg=ctx.createRadialGradient(tx2,100,4,tx2,100,90);
-      tg.addColorStop(0,`rgba(255,160,40,${0.35+0.15*Math.sin(t*2.2+i)})`);
-      tg.addColorStop(1,'rgba(0,0,0,0)');
-      ctx.fillStyle=tg; ctx.fillRect(tx2-90,10,180,190);
-    }
-  }
-
-  function drawBgSelvara(t) {
-    ctx.fillStyle='#0a0810'; ctx.fillRect(0,0,900,620);
-    ctx.fillStyle='#14101a';
-    for (let r=0;r<12;r++) for (let c=0;c<10;c++) ctx.fillRect(c*90,r*55,88,53);
-    // Mask decorations
-    for (let i=0;i<6;i++) {
-      const mx=80+i*140, my=50;
-      ctx.fillStyle=`rgba(180,140,80,0.15)`;
-      ctx.beginPath(); ctx.ellipse(mx,my,25,30,0,0,Math.PI*2); ctx.fill();
-    }
-    // Market lights
-    for (let i=0;i<8;i++) {
-      const lx=50+i*110;
-      const lg=ctx.createRadialGradient(lx,80,5,lx,80,70);
-      lg.addColorStop(0,`rgba(255,200,100,${0.2+0.1*Math.sin(t*1.5+i)})`);
-      lg.addColorStop(1,'rgba(0,0,0,0)');
-      ctx.fillStyle=lg; ctx.fillRect(lx-70,10,140,150);
-    }
-  }
-
-  function drawBgSelvaraNight(t) {
-    drawBgSelvara(t);
-    ctx.fillStyle='rgba(0,0,20,0.55)'; ctx.fillRect(0,0,900,620);
-    // Moonlight
-    const ml=ctx.createRadialGradient(750,50,10,750,50,200);
-    ml.addColorStop(0,'rgba(180,180,255,0.1)');
-    ml.addColorStop(1,'rgba(0,0,0,0)');
-    ctx.fillStyle=ml; ctx.fillRect(0,0,900,620);
-  }
-
-  function drawBgUndercity(t) {
-    ctx.fillStyle='#060610'; ctx.fillRect(0,0,900,620);
-    // Stone bricks
-    ctx.fillStyle='#0e0e20';
-    for (let r=0;r<10;r++) {
-      const offset = r%2===0?0:48;
-      for (let c=0;c<10;c++) ctx.fillRect(c*96+offset,r*64,94,62);
-    }
-    // Rune glow
-    for (let i=0;i<12;i++) {
-      const rx=50+i*70, ry=30+i%3*60;
-      const ra=0.2+0.2*Math.sin(t*2+i);
-      ctx.beginPath(); ctx.arc(rx,ry,4,0,Math.PI*2);
-      ctx.fillStyle=`rgba(80,60,200,${ra})`; ctx.fill();
-    }
-    // Undercity torches
-    for (let i=0;i<4;i++) {
-      const ux=100+i*220;
-      const ug=ctx.createRadialGradient(ux,120,5,ux,120,80);
-      ug.addColorStop(0,`rgba(200,120,40,${0.3+0.1*Math.sin(t*2+i)})`);
-      ug.addColorStop(1,'rgba(0,0,0,0)');
-      ctx.fillStyle=ug; ctx.fillRect(ux-80,40,160,160);
-    }
-  }
-
-  function drawBgCastleHall(t) {
-    ctx.fillStyle='#0c0c16'; ctx.fillRect(0,0,900,620);
-    ctx.fillStyle='#141424';
-    for (let r=0;r<20;r++) for (let c=0;c<15;c++) if ((r+c)%2===0) ctx.fillRect(c*64,r*32,62,30);
-    // Pillars
-    ctx.fillStyle='#1a1a2e';
-    for (let i=0;i<5;i++) { ctx.fillRect(60+i*180,0,28,620); ctx.fillStyle='#24243e'; ctx.fillRect(62+i*180,0,10,620); ctx.fillStyle='#1a1a2e'; }
-    // Torches
-    for (let i=0;i<4;i++) {
-      const tx2=80+i*230;
-      const tg=ctx.createRadialGradient(tx2,100,6,tx2,100,100);
-      tg.addColorStop(0,`rgba(255,160,40,${0.4+0.15*Math.sin(t*2.5+i)})`);
-      tg.addColorStop(1,'rgba(0,0,0,0)');
-      ctx.fillStyle=tg; ctx.fillRect(tx2-100,0,200,200);
-    }
-    // Gold trim
-    ctx.strokeStyle='rgba(180,140,50,0.3)'; ctx.lineWidth=2;
-    ctx.beginPath(); ctx.moveTo(0,50); ctx.lineTo(900,50); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0,570); ctx.lineTo(900,570); ctx.stroke();
-  }
-
-  function drawBgThrone(t) {
-    const floor=ctx.createLinearGradient(0,300,0,620);
-    floor.addColorStop(0,'#200808'); floor.addColorStop(1,'#0e0404');
-    ctx.fillStyle=floor; ctx.fillRect(0,0,900,620);
-    // Red carpet
-    ctx.fillStyle='#440000'; ctx.fillRect(350,0,200,620);
-    ctx.fillStyle='#550000'; ctx.fillRect(360,0,180,620);
-    ctx.fillStyle='#660000'; ctx.fillRect(370,0,160,620);
-    // Gold trim carpet
-    ctx.strokeStyle='#886600'; ctx.lineWidth=3;
-    ctx.beginPath(); ctx.moveTo(350,0); ctx.lineTo(350,620); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(550,0); ctx.lineTo(550,620); ctx.stroke();
-    ctx.strokeStyle='#aa8800'; ctx.lineWidth=1;
-    ctx.beginPath(); ctx.moveTo(360,0); ctx.lineTo(360,620); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(540,0); ctx.lineTo(540,620); ctx.stroke();
-    // Pillars
-    for (let i=0;i<4;i++) {
-      ctx.fillStyle='#2a2a3a'; ctx.fillRect(40+i*240,0,30,620);
-      ctx.fillStyle='#3a3a4a'; ctx.fillRect(42+i*240,0,12,620);
-    }
-    // Throne glow
-    const tg=ctx.createRadialGradient(450,30,20,450,30,180);
-    tg.addColorStop(0,`rgba(255,140,20,${0.25+0.1*Math.sin(t*1.5)})`);
-    tg.addColorStop(1,'rgba(0,0,0,0)');
-    ctx.fillStyle=tg; ctx.fillRect(270,0,360,360);
-  }
-
-  function drawBgVaultCracking(t) {
-    ctx.fillStyle='#040418'; ctx.fillRect(0,0,900,620);
-    // Cracking stone
-    ctx.strokeStyle='rgba(80,60,180,0.3)'; ctx.lineWidth=2;
-    for (let i=0;i<15;i++) {
-      const cx2=50+i*60+20*Math.sin(t+i);
-      ctx.beginPath(); ctx.moveTo(cx2,0); ctx.lineTo(cx2+40,620); ctx.stroke();
-    }
-    // Void cracks
-    for (let i=0;i<8;i++) {
-      const ca=0.3+0.3*Math.sin(t*3+i);
-      ctx.strokeStyle=`rgba(150,50,255,${ca})`; ctx.lineWidth=1.5;
-      ctx.beginPath();
-      ctx.moveTo(100+i*100, 200+i*20);
-      ctx.lineTo(100+i*100+30+i*5, 200+i*20+40);
-      ctx.lineTo(100+i*100+60, 200+i*20+20); ctx.stroke();
-    }
-    // Purple radiance
-    const vg=ctx.createRadialGradient(450,310,30,450,310,380);
-    vg.addColorStop(0,`rgba(80,20,200,${0.2+0.1*Math.sin(t*2)})`);
-    vg.addColorStop(1,'rgba(0,0,0,0)');
-    ctx.fillStyle=vg; ctx.fillRect(0,0,900,620);
-  }
-
-  function drawBgVaultFinal(t) {
-    drawBgVaultCracking(t);
-    // Extra chaos
-    const chaos=ctx.createRadialGradient(450,310,20,450,310,260);
-    chaos.addColorStop(0,`rgba(120,40,255,${0.3+0.2*Math.sin(t*4)})`);
-    chaos.addColorStop(0.5,`rgba(40,0,120,${0.15+0.1*Math.cos(t*3)})`);
-    chaos.addColorStop(1,'rgba(0,0,0,0)');
-    ctx.fillStyle=chaos; ctx.fillRect(0,0,900,620);
-    // Reality shards
-    for (let i=0;i<25;i++) {
-      const rx=(Date.now()*0.02+i*120)%900;
-      const ry=(50+i*25+(Math.sin(t*2+i)*30+30))%620;
-      const ra=0.4+0.4*Math.sin(t*3+i);
-      ctx.beginPath(); ctx.arc(rx,ry,2,0,Math.PI*2);
-      ctx.fillStyle=`rgba(200,100,255,${ra})`; ctx.fill();
-    }
-  }
-
-  // ── Grid drawing ─────────────────────────────────────────────
-  function drawGrid() {
-    const t2 = Date.now() * 0.001;
-    for (let r=0; r<GRID_ROWS; r++) {
-      for (let c=0; c<GRID_COLS; c++) {
-        const x = GRID_X + c*CELL, y = GRID_Y + r*CELL;
-        const ttype = getTerrainAt(c, r);
-
-        // ── Roguelike sprite base per terrain type ─────────────
-        if (typeof SPRITES !== 'undefined') {
-          SPRITES.battleCell(ctx, ttype, x, y, CELL);
-        }
-
-        // ── Colour tint overlay to unify sprite with scene mood ─
-        const tints = {
-          elevated: 'rgba(255,220,140,0.10)',
-          water:    'rgba(20,60,140,0.32)',
-          forest:   'rgba(10,50,10,0.25)',
-          ruins:    'rgba(60,20,120,0.18)',
-          normal:   'rgba(0,0,0,0.22)',
-        };
-        ctx.fillStyle = tints[ttype] || tints.normal;
-        ctx.fillRect(x, y, CELL, CELL);
-
-        // ── Rich terrain overlay art ────────────────────────────
-        if (ttype === 'elevated') {
-          // Rocky ledge: stacked stone slabs on bottom edge + height arrows
-          ctx.fillStyle = 'rgba(180,140,60,0.30)';
-          ctx.fillRect(x+4, y+CELL-10, CELL-8, 6);
-          ctx.fillRect(x+8, y+CELL-16, CELL-16, 5);
-          // Highlight on top stone edge
-          ctx.fillStyle = 'rgba(255,220,140,0.45)';
-          ctx.fillRect(x+4, y+CELL-10, CELL-8, 2);
-          // Height indicator arrows (top-right corner)
-          ctx.strokeStyle = 'rgba(255,200,80,0.55)'; ctx.lineWidth = 1.5;
-          for (let ai = 0; ai < 3; ai++) {
-            const ay = y + 6 + ai * 6;
-            ctx.beginPath();
-            ctx.moveTo(x+CELL-14, ay+4); ctx.lineTo(x+CELL-10, ay); ctx.lineTo(x+CELL-6, ay+4);
-            ctx.stroke();
-          }
-          // Warm glow on floor
-          ctx.fillStyle = 'rgba(255,200,80,0.06)';
-          ctx.fillRect(x, y, CELL, CELL);
-
-        } else if (ttype === 'water') {
-          // Full-cell animated water ripples
-          const wt = t2 * 1.4 + c * 0.6 + r * 0.4;
-          // Deep water fill
-          ctx.fillStyle = 'rgba(10,40,120,0.38)';
-          ctx.fillRect(x, y, CELL, CELL);
-          // Wave lines sweeping the full cell
-          ctx.lineWidth = 1.2;
-          for (let wi = 0; wi < 5; wi++) {
-            const wy = y + 5 + wi * 9;
-            const amp = 1.8 + Math.sin(wt + wi * 1.1) * 1.2;
-            ctx.strokeStyle = `rgba(80,160,255,${0.30 + 0.18*Math.sin(wt*1.2+wi)})`;
-            ctx.beginPath();
-            ctx.moveTo(x, wy + Math.sin(wt + c + wi) * amp);
-            for (let wx2 = 0; wx2 <= CELL; wx2 += 8) {
-              ctx.lineTo(x + wx2, wy + Math.sin(wt + wx2 * 0.18 + wi) * amp);
+    if (!terrainArt) {
+      const sky = SKIES[background] || SKIES.village;
+      terrainArt = SPRITES.layer(640,620, ink => {
+        SPRITES.vista(ink,640,270,sky,0.32,55);
+        const lower = ink.createLinearGradient(0,270,0,620);
+        lower.addColorStop(0,'#1c2031'); lower.addColorStop(1,'#080b17');
+        ink.fillStyle = lower; ink.fillRect(0,270,640,350);
+        const forest = background === 'forest';
+        for (let i = 0; i < 10; i++) {
+          const x = i * 73 - 22;
+          if (forest) {
+            for (let tier = 0; tier < 4; tier++) {
+              const y = 5 + tier*8 + (i*7)%19;
+              SPRITES.polygon(ink,[[x+20,y-14],[x+48+tier*2,y+30],[x-tier*2,y+30]], tier%2 ? '#152f36' : '#203f44');
             }
-            ctx.stroke();
+          } else if (background.includes('vault') || background.includes('room') || background.includes('hall')) {
+            ink.fillStyle = '#171424'; ink.fillRect(x+27,0,16,55);
+            ink.fillStyle = '#9d697447'; ink.fillRect(x+30,0,3,55);
+            SPRITES.polygon(ink,[[x+45,6],[x+58,6],[x+58,42],[x+51,37],[x+45,42]],'#752e51','#ba7772');
           }
-          // Sparkle glints
-          for (let gi = 0; gi < 3; gi++) {
-            const gx = x + 8 + gi * 16 + Math.sin(t2 * 0.8 + gi + c) * 4;
-            const gy = y + 8 + gi * 12 + Math.cos(t2 * 1.1 + gi) * 3;
-            ctx.fillStyle = `rgba(180,230,255,${0.35 + 0.3*Math.abs(Math.sin(t2*2.5+gi+c))})`;
-            ctx.beginPath(); ctx.arc(gx % (x+CELL-4) || gx, gy, 1.2, 0, Math.PI*2); ctx.fill();
-          }
-
-        } else if (ttype === 'forest') {
-          // 2–3 tree canopy shapes
-          const trees = [
-            { ox: 0.25, oy: 0.55, r: 10 },
-            { ox: 0.65, oy: 0.45, r: 9 },
-            { ox: 0.45, oy: 0.68, r: 7 },
-          ];
-          for (const tr of trees) {
-            const tx2 = x + CELL * tr.ox, ty2 = y + CELL * tr.oy;
-            // Trunk
-            ctx.fillStyle = 'rgba(50,25,10,0.55)';
-            ctx.fillRect(tx2-2, ty2, 4, CELL*(1-tr.oy));
-            // Dark undercanopy
-            ctx.fillStyle = 'rgba(8,40,8,0.65)';
-            ctx.beginPath(); ctx.arc(tx2, ty2-2, tr.r, 0, Math.PI*2); ctx.fill();
-            // Mid canopy
-            ctx.fillStyle = 'rgba(18,70,18,0.55)';
-            ctx.beginPath(); ctx.arc(tx2, ty2-5, tr.r*0.75, 0, Math.PI*2); ctx.fill();
-            // Bright tip
-            ctx.fillStyle = 'rgba(30,100,20,0.45)';
-            ctx.beginPath(); ctx.arc(tx2, ty2-8, tr.r*0.50, 0, Math.PI*2); ctx.fill();
-          }
-          // Subtle magic shimmer
-          ctx.fillStyle = `rgba(40,180,60,${0.04+0.03*Math.sin(t2*0.8+c+r)})`;
-          ctx.fillRect(x, y, CELL, CELL);
-
-        } else if (ttype === 'ruins') {
-          // Crumbled stone rubble in corners
-          const rubble = [
-            [x+2,  y+2,  10, 7], [x+CELL-12, y+2,   10, 7],
-            [x+2,  y+CELL-9, 8, 7], [x+CELL-10,y+CELL-9, 8, 7],
-          ];
-          for (const [rx,ry,rw,rh] of rubble) {
-            ctx.fillStyle = 'rgba(50,35,55,0.60)'; ctx.fillRect(rx,ry,rw,rh);
-            ctx.fillStyle = 'rgba(70,50,75,0.35)'; ctx.fillRect(rx,ry,rw,2);
-          }
-          // Rune circle at centre
-          const runeAlpha = 0.28 + 0.22 * Math.sin(t2 * 1.8 + c + r);
-          ctx.strokeStyle = `rgba(160,80,255,${runeAlpha})`; ctx.lineWidth = 1;
-          ctx.beginPath(); ctx.arc(x+CELL/2, y+CELL/2, 10, 0, Math.PI*2); ctx.stroke();
-          // Rune cross
-          ctx.beginPath();
-          ctx.moveTo(x+CELL/2, y+CELL/2-10); ctx.lineTo(x+CELL/2, y+CELL/2+10);
-          ctx.moveTo(x+CELL/2-10, y+CELL/2); ctx.lineTo(x+CELL/2+10, y+CELL/2);
-          ctx.stroke();
-          // Purple glow
-          ctx.fillStyle = `rgba(120,40,220,${runeAlpha * 0.4})`;
-          ctx.beginPath(); ctx.arc(x+CELL/2, y+CELL/2, 14, 0, Math.PI*2); ctx.fill();
         }
+        ink.fillStyle = '#18121e'; ink.fillRect(GRID_X-3,GRID_Y-3,630,375);
+        ink.strokeStyle = '#c19a6b'; ink.lineWidth=1.25;
+        ink.strokeRect(GRID_X-3,GRID_Y-3,630,371);
+        ink.fillStyle = '#47344a'; ink.fillRect(GRID_X-2,GRID_Y+GRID_ROWS*CELL,628,5);
+        for (let row = 0; row < GRID_ROWS; row++) {
+          for (let col = 0; col < GRID_COLS; col++) {
+            SPRITES.paintBattleTile(ink, background, getTerrainAt(col,row),
+              GRID_X+col*CELL, GRID_Y+row*CELL, CELL, col*43+row*117);
+          }
+        }
+        const violet = background.includes('vault') || background === 'undercity';
+        for (const [x,y] of [[24,69],[606,99],[595,382],[44,391]]) {
+          SPRITES.halo(ink,x,y,103,violet ? '#bc6fff56' : '#ffb05055');
+          SPRITES.polygon(ink,[[x-2,y+1],[x+3,y+1],[x+2,y+15],[x-2,y+15]],'#29202a','#99715d');
+        }
+      });
+    }
+    ctx.drawImage(terrainArt,0,0,640,620);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#120f20bc'; ctx.fillRect(8,7,420,36);
+    ctx.strokeStyle = '#aa815b'; ctx.strokeRect(8.5,7.5,419,35);
+    ctx.fillStyle = '#ffe1ac'; ctx.font = 'bold 21px Georgia';
+    ctx.fillText(battleLabel,20,25,395);
+    ctx.textBaseline = 'top';
+  }
 
-        // ── Grid line ───────────────────────────────────────────
-        ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 0.5;
-        ctx.strokeRect(x, y, CELL, CELL);
+  function drawGridMotion() {
+    const time = dynamicTerrainTick/1000;
+    for (const tile of waterTiles) {
+      SPRITES.waterShine(ctx,GRID_X+tile.col*CELL,GRID_Y+tile.row*CELL,CELL,time);
+    }
+    const violet = background.includes('vault') || background === 'undercity';
+    for (const [x,y] of [[24,69],[606,99],[595,382],[44,391]]) {
+      SPRITES.halo(ctx,x,y-2,22+Math.sin(time*4+x)*3,violet ? '#d99bff87' : '#ffc0649c');
+      SPRITES.polygon(ctx,[[x-3,y+2],[x+Math.sin(time*7+x)*3,y-8],[x+3,y+2]],violet ? '#e7beff' : '#ffdc88');
+    }
+    for (let i = 0; i < 24; i++) {
+      const x = (i*173.3+time*(5+i%4))%630;
+      const y = 48+(i*57-time*9%350+350)%350;
+      ctx.globalAlpha = 0.22+0.22*Math.sin(time*2+i);
+      ctx.fillStyle = violet ? '#cda7ff' : '#ffd183';
+      ctx.fillRect(x,y,i%4===0 ? 2.25 : 1.2,1.35);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawIntentTiles() {
+    let area = false;
+    for (const unit of units) {
+      const intent = unit.intent;
+      if (!intent || unit.dead) continue;
+      if (intent.moveCol !== unit.col || intent.moveRow !== unit.row) {
+        const x = GRID_X+(intent.moveCol+0.5)*CELL, y = GRID_Y+(intent.moveRow+0.5)*CELL;
+        ctx.save();
+        ctx.translate(x,y);
+        ctx.rotate(Math.atan2(intent.moveRow-unit.row,intent.moveCol-unit.col));
+        ctx.lineWidth = 1.1;
+        SPRITES.polygon(ctx,[[-10,-7],[-3,-7],[8,0],[-3,7],[-10,7],[-1,0]],'#92624f98','#ffca7d');
+        ctx.restore();
       }
+      if (intent.threatenedCells.length === GRID_ROWS * GRID_COLS) {
+        area = true;
+        continue;
+      }
+      const isArea = intent.type === 'aoe';
+      ctx.fillStyle = isArea ? '#ffa54528' : '#fb3f633f';
+      ctx.strokeStyle = isArea ? '#ffba6dc5' : '#ff829be8';
+      ctx.lineWidth = 1.25;
+      for (const cell of intent.threatenedCells) {
+        const x = GRID_X+cell.col*CELL, y = GRID_Y+cell.row*CELL;
+        ctx.fillRect(x+2,y+2,CELL-4,CELL-4);
+        ctx.strokeRect(x+3,y+3,CELL-6,CELL-6);
+      }
+    }
+    if (area) {
+      ctx.fillStyle = '#f86d4526';
+      ctx.fillRect(GRID_X,GRID_Y,GRID_COLS*CELL,GRID_ROWS*CELL);
+      ctx.strokeStyle = '#ffae65';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(GRID_X+1,GRID_Y+1,GRID_COLS*CELL-2,GRID_ROWS*CELL-2);
+    }
+  }
+
+  function drawIntentBadge(unit, x, y) {
+    if (unit.dead || unit.isPlayer) return;
+    const intent = unit.intent;
+    const color = intent?.type === 'buff' ? '#91e5e0' : intent?.type === 'aoe' ? '#ffbc78' : '#ff9baf';
+    const glyph = intent?.label === 'Advance' ? '➜' :
+      ({ attack:'⚔︎', skill:'✦', buff:'⛨', aoe:'☠︎' })[intent?.type] || '–';
+    ctx.fillStyle = '#181324';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.35;
+    roundRect2(x-9,y-8,18,16,3); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = 'bold 14px Arial';
+    ctx.fillText(glyph,x,y+0.5);
+  }
+
+  function addImpact(type, source, target, color, length) {
+    const distance = Math.hypot(target.col-source.col,target.row-source.row) || 1;
+    effects.push({
+      type, source, target, color, life:length, length,
+      x:GRID_X+(target.col+0.5)*CELL, y:GRID_Y+(target.row+0.5)*CELL,
+      dx:(target.col-source.col)/distance, dy:(target.row-source.row)/distance,
+    });
+  }
+
+  function drawImpacts() {
+    for (const effect of effects) {
+      const progress = 1 - effect.life/effect.length;
+      ctx.save();
+      ctx.translate(effect.x,effect.y);
+      ctx.globalAlpha = Math.min(1,(1-progress)*1.65);
+      if (effect.type === 'slash') {
+        ctx.rotate(Math.atan2(effect.dy,effect.dx));
+        const flare = ctx.createLinearGradient(-21,-28,24,23);
+        flare.addColorStop(0,'transparent'); flare.addColorStop(0.55,effect.color); flare.addColorStop(0.73,'#fff9e5'); flare.addColorStop(1,'transparent');
+        ctx.beginPath();
+        ctx.moveTo(-11,-29);
+        ctx.quadraticCurveTo(55,0,-15,29);
+        ctx.quadraticCurveTo(31,0,-11,-29);
+        ctx.fillStyle = flare; ctx.fill();
+      } else if (effect.type === 'spell') {
+        SPRITES.halo(ctx,0,0,37,effect.color+'79');
+        ctx.rotate(progress*1.25);
+        SPRITES.rune(ctx,0,0,12+17*progress,effect.color);
+      } else {
+        ctx.strokeStyle = effect.color;
+        ctx.lineWidth = 3.5*(1-progress)+0.5;
+        ctx.beginPath();
+        ctx.ellipse(0,5,13+57*progress,9+37*progress,0,0,Math.PI*2);
+        ctx.stroke();
+        SPRITES.rune(ctx,0,5,9+42*progress,'#ffd3ad');
+      }
+      ctx.restore();
     }
   }
 
@@ -2581,235 +2412,74 @@ const BATTLE = (() => {
     }
   }
 
-  // ── Draw procedural character sprite ───────────────────────────
   function drawCharacterSprite(u, cx, cy, r) {
-    const baseColor = u.color || '#888';
-    const name = u.name ? u.name.toLowerCase() : '';
-    
-    // Determine character type for sprite
-    let spriteType = 'enemy';
     if (u.isPlayer) {
-      if (name.includes('kael')) spriteType = 'knight';
-      else if (name.includes('lyra')) spriteType = 'rogue';
-      else if (name.includes('theron')) spriteType = 'mage';
-      else if (name.includes('sera')) spriteType = 'healer';
-    } else {
-      // Enemy types
-      if (name.includes('bandit') || name.includes('thief') || name.includes('enf')) spriteType = 'bandit';
-      else if (name.includes('spirit') || name.includes('wraith') || name.includes('ghost')) spriteType = 'spirit';
-      else if (name.includes('captain') || name.includes('boss') || name.includes('aldric')) spriteType = 'boss';
-      else if (name.includes('vareth') || name.includes('shade')) spriteType = 'vareth';
-    }
-
-    // Kenney Tiny Dungeon sprite for enemies; player characters keep their procedural art
-    if (!u.isPlayer && typeof SPRITES !== 'undefined' && SPRITES.battle(ctx, spriteType, cx, cy, r)) {
+      SPRITES.drawHero(ctx, u.name.toLowerCase(), cx, cy, r*2.72, u.facing === 'L');
       return;
     }
-
-    ctx.save();
-
-    switch (spriteType) {
-      case 'knight':
-        // Kael: Armored knight with sword
-        // Body (armor)
-        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2);
-        const knightGrad = ctx.createRadialGradient(cx-4, cy-4, 2, cx, cy, r);
-        knightGrad.addColorStop(0, '#6699ff');
-        knightGrad.addColorStop(1, baseColor);
-        ctx.fillStyle = knightGrad; ctx.fill();
-        ctx.strokeStyle = '#334477'; ctx.lineWidth = 2; ctx.stroke();
-        // Sword (right side)
-        ctx.strokeStyle = '#cccccc'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.moveTo(cx+r+2, cy-5); ctx.lineTo(cx+r+12, cy-15); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(cx+r+5, cy-10); ctx.lineTo(cx+r+10, cy-10); ctx.stroke();
-        // Shield hint (left side)
-        ctx.fillStyle = '#445577';
-        ctx.beginPath(); ctx.ellipse(cx-r-2, cy, 6, 8, 0, 0, Math.PI*2); ctx.fill();
-        break;
-
-      case 'rogue':
-        // Lyra: Hooded figure with daggers
-        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2);
-        const rogueGrad = ctx.createRadialGradient(cx-4, cy-4, 2, cx, cy, r);
-        rogueGrad.addColorStop(0, '#cc88ff');
-        rogueGrad.addColorStop(1, baseColor);
-        ctx.fillStyle = rogueGrad; ctx.fill();
-        // Hood
-        ctx.fillStyle = '#221133';
-        ctx.beginPath(); ctx.arc(cx, cy-5, r-6, Math.PI, 0, true); ctx.fill();
-        // Daggers (crossed)
-        ctx.strokeStyle = '#aaaaaa'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(cx-10, cy+8); ctx.lineTo(cx-18, cy+18); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(cx+10, cy+8); ctx.lineTo(cx+18, cy+18); ctx.stroke();
-        break;
-
-      case 'mage':
-        // Theron: Robed figure with staff
-        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2);
-        const mageGrad = ctx.createRadialGradient(cx-4, cy-4, 2, cx, cy, r);
-        mageGrad.addColorStop(0, '#ff6666');
-        mageGrad.addColorStop(1, baseColor);
-        ctx.fillStyle = mageGrad; ctx.fill();
-        // Staff (right side, with glow)
-        ctx.strokeStyle = '#884422'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.moveTo(cx+r, cy); ctx.lineTo(cx+r+15, cy-20); ctx.stroke();
-        // Staff orb
-        ctx.beginPath(); ctx.arc(cx+r+15, cy-23, 4, 0, Math.PI*2);
-        ctx.fillStyle = '#ffaa44'; ctx.fill();
-        ctx.shadowColor = '#ff6600'; ctx.shadowBlur = 6; ctx.fill(); ctx.shadowBlur = 0;
-        // Robe lines
-        ctx.strokeStyle = '#661111'; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(cx-5, cy+5); ctx.lineTo(cx-5, cy+r); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(cx+5, cy+5); ctx.lineTo(cx+5, cy+r); ctx.stroke();
-        break;
-
-      case 'healer':
-        // Sera: Gentle figure with staff and halo
-        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2);
-        const healerGrad = ctx.createRadialGradient(cx-4, cy-4, 2, cx, cy, r);
-        healerGrad.addColorStop(0, '#ffee88');
-        healerGrad.addColorStop(1, baseColor);
-        ctx.fillStyle = healerGrad; ctx.fill();
-        // Halo
-        ctx.strokeStyle = '#ffff88'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.ellipse(cx, cy-r-6, 12, 4, 0, 0, Math.PI*2); ctx.stroke();
-        ctx.shadowColor = '#ffff44'; ctx.shadowBlur = 8; ctx.stroke(); ctx.shadowBlur = 0;
-        // Staff (left side)
-        ctx.strokeStyle = '#997744'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(cx-r-2, cy); ctx.lineTo(cx-r-14, cy-18); ctx.stroke();
-        // Staff ornament
-        ctx.beginPath(); ctx.arc(cx-r-14, cy-21, 3, 0, Math.PI*2);
-        ctx.fillStyle = '#88ffaa'; ctx.fill();
-        break;
-
-      case 'bandit':
-        // Bulky enemy
-        ctx.beginPath(); ctx.arc(cx, cy, r+2, 0, Math.PI*2);
-        ctx.fillStyle = baseColor; ctx.fill();
-        ctx.strokeStyle = '#442211'; ctx.lineWidth = 2; ctx.stroke();
-        // Rough edges (jagged)
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 1;
-        for (let i = 0; i < 8; i++) {
-          const angle = (i/8) * Math.PI * 2;
-          ctx.beginPath(); ctx.moveTo(cx+Math.cos(angle)*(r-2), cy+Math.sin(angle)*(r-2));
-          ctx.lineTo(cx+Math.cos(angle)*(r+4), cy+Math.sin(angle)*(r+4)); ctx.stroke();
-        }
-        break;
-
-      case 'spirit':
-        // Wispy, translucent spirit
-        ctx.globalAlpha = 0.7;
-        ctx.beginPath(); ctx.arc(cx, cy, r+3, 0, Math.PI*2);
-        const spiritGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r+3);
-        spiritGrad.addColorStop(0, '#aaccff');
-        spiritGrad.addColorStop(0.5, baseColor);
-        spiritGrad.addColorStop(1, 'transparent');
-        ctx.fillStyle = spiritGrad; ctx.fill();
-        // Wispy tendrils
-        ctx.strokeStyle = '#8899aa'; ctx.lineWidth = 1;
-        for (let i = 0; i < 4; i++) {
-          const angle = (i/4) * Math.PI * 2 + pulseT * 2;
-          ctx.beginPath(); ctx.moveTo(cx, cy);
-          ctx.quadraticCurveTo(cx+Math.cos(angle)*r*1.5, cy+Math.sin(angle)*r*1.5,
-                               cx+Math.cos(angle+0.5)*(r+10), cy+Math.sin(angle+0.5)*(r+10));
-          ctx.stroke();
-        }
-        ctx.globalAlpha = 1;
-        break;
-
-      case 'boss':
-        // Large, imposing boss
-        ctx.beginPath(); ctx.arc(cx, cy, r+4, 0, Math.PI*2);
-        const bossGrad = ctx.createRadialGradient(cx-3, cy-3, 2, cx, cy, r+4);
-        bossGrad.addColorStop(0, '#ff8888');
-        bossGrad.addColorStop(1, baseColor);
-        ctx.fillStyle = bossGrad; ctx.fill();
-        // Crown or horns
-        ctx.fillStyle = '#ffcc00';
-        ctx.beginPath(); ctx.moveTo(cx-10, cy-r-2); ctx.lineTo(cx-7, cy-r-12); ctx.lineTo(cx-4, cy-r-2); ctx.fill();
-        ctx.beginPath(); ctx.moveTo(cx+4, cy-r-2); ctx.lineTo(cx+7, cy-r-12); ctx.lineTo(cx+10, cy-r-2); ctx.fill();
-        break;
-
-      case 'vareth':
-        // Vareth: Eldritch horror
-        ctx.beginPath(); ctx.arc(cx, cy, r+5, 0, Math.PI*2);
-        const varethGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r+5);
-        varethGrad.addColorStop(0, '#aa44ff');
-        varethGrad.addColorStop(0.5, baseColor);
-        varethGrad.addColorStop(1, 'transparent');
-        ctx.fillStyle = varethGrad; ctx.fill();
-        // Void tendrils
-        ctx.strokeStyle = '#6622aa'; ctx.lineWidth = 2;
-        for (let i = 0; i < 6; i++) {
-          const angle = (i/6) * Math.PI * 2 + pulseT * 1.5;
-          ctx.beginPath();
-          ctx.moveTo(cx+Math.cos(angle)*r, cy+Math.sin(angle)*r);
-          ctx.lineTo(cx+Math.cos(angle)*(r+12), cy+Math.sin(angle)*(r+12));
-          ctx.stroke();
-        }
-        // Central eye
-        ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI*2);
-        ctx.fillStyle = '#000000'; ctx.fill();
-        ctx.beginPath(); ctx.arc(cx, cy, 3, 0, Math.PI*2);
-        ctx.fillStyle = '#ff4488'; ctx.fill();
-        break;
-
-      default:
-        // Generic enemy
-        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2);
-        ctx.fillStyle = baseColor; ctx.fill();
-        ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5; ctx.stroke();
+    const boss = u.aiType === 'boss';
+    const sprite = u.templateKey?.includes('vareth') ? 'vareth' : boss ? 'boss' :
+      u.guardType === 'sword' ? 'bandit' : u.element === 'dark' || /spirit|wraith|shard/i.test(u.name) ? 'spirit' : 'enemy';
+    const size = boss ? r+5 : r+1;
+    if (boss) {
+      SPRITES.halo(ctx,cx,cy,32,'#f0459164');
+      ctx.strokeStyle = '#ff6ca0a0';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.ellipse(cx,cy+12,22,9,0,0,Math.PI*2); ctx.stroke();
     }
-    
+    ctx.save();
+    ctx.translate(cx,cy);
+    if (u.facing === 'L') ctx.scale(-1,1);
+    ctx.shadowColor = '#080612'; ctx.shadowBlur = 2.5; ctx.shadowOffsetY = 1;
+    if (!SPRITES.battle(ctx,sprite,0,0,size)) {
+      SPRITES.polygon(ctx,[[-16,15],[-10,-10],[0,-19],[10,-10],[16,15]],u.color,'#0a0a18');
+    }
+    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    if (boss) {
+      SPRITES.polygon(ctx,[[-11,-13],[-13,-23],[-5,-17],[0,-26],[5,-17],[13,-23],[11,-13]],'#d99461','#401b3b');
+      ctx.fillStyle = '#ffd0f0'; ctx.fillRect(-6,-8,4,2); ctx.fillRect(3,-8,4,2);
+    }
     ctx.restore();
   }
 
   function drawUnit(u) {
-    const cx = GRID_X + u.col*CELL + CELL/2;
-    const idleBob = getIdleBob(u);
-    const cy = GRID_Y + u.row*CELL + CELL/2 + idleBob;
-    const r  = 20;
-    const isActive = units[currentUnitIdx] === u;
-    const t  = Date.now();
-
-    // Active pulse ring
-    if (isActive) {
-      const p = 0.6 + 0.4*Math.sin(pulseT * 6);
-      ctx.beginPath(); ctx.arc(cx, cy, r+10, 0, Math.PI*2);
-      ctx.fillStyle=`rgba(255,255,100,${p*0.2})`; ctx.fill();
-      ctx.strokeStyle=`rgba(255,255,100,${p*0.7})`; ctx.lineWidth=2.5; ctx.stroke();
+    const homeX = GRID_X + u.col*CELL + CELL/2;
+    const homeY = GRID_Y + u.row*CELL + CELL/2;
+    let cx = homeX, cy = homeY + getIdleBob(u)*0.48;
+    let flash = 0;
+    for (const fx of effects) {
+      if (fx.source === u && fx.type === 'slash' && fx.target !== u) {
+        cx += fx.dx*16*fx.life/fx.length;
+        cy += fx.dy*16*fx.life/fx.length;
+      } else if (fx.target === u && fx.type !== 'break') {
+        const recoil = fx.life/fx.length;
+        cx += fx.dx*6*recoil; cy += fx.dy*6*recoil;
+        if (recoil > 0.85) flash = 0.65;
+      }
     }
-
-    // Shadow (stays grounded, no bob)
-    const shadowY = GRID_Y + u.row*CELL + CELL/2 + 2;
-    ctx.beginPath(); ctx.ellipse(cx, shadowY, r*0.7, 5, 0, 0, Math.PI*2);
-    ctx.fillStyle='rgba(0,0,0,0.45)'; ctx.fill();
-
-    // Draw procedural sprite
-    drawCharacterSprite(u, cx, cy, r);
-    
-    // Active unit highlight
-    ctx.strokeStyle = isActive ? '#ffff88' : (u.isPlayer ? '#aaddff' : '#ff6644');
-    ctx.lineWidth = isActive ? 3 : 1.5;
-    ctx.beginPath(); ctx.arc(cx, cy, r+2, 0, Math.PI*2); ctx.stroke();
-
-    // Facing chevron (Phase 1b) — small arrow on the side the unit faces
-    if (u.facing) {
-      const dir = u.facing === 'R' ? 1 : -1;
-      const fx = cx + dir*(r+6), fy = cy;
-      ctx.fillStyle = u.isPlayer ? 'rgba(170,221,255,0.85)' : 'rgba(255,140,110,0.85)';
-      ctx.beginPath();
-      ctx.moveTo(fx + dir*4, fy);
-      ctx.lineTo(fx - dir*3, fy - 4);
-      ctx.lineTo(fx - dir*3, fy + 4);
-      ctx.closePath(); ctx.fill();
+    const r = 19;
+    const active = units[currentUnitIdx] === u;
+    ctx.beginPath(); ctx.ellipse(homeX,homeY+12,19,6,0,0,Math.PI*2);
+    ctx.fillStyle = '#07090ebb'; ctx.fill();
+    if (active) {
+      SPRITES.halo(ctx,homeX,homeY+10,26,'#ffd07262');
+      ctx.beginPath(); ctx.ellipse(homeX,homeY+11,23,8,0,0,Math.PI*2);
+      ctx.lineWidth = 2.5; ctx.strokeStyle = '#ffe39a'; ctx.stroke();
     }
-
-    // Portrait overlay for player units (smaller, top-right)
-    if (u.isPlayer && u.portrait && u.portrait !== 'none') {
-      // Small portrait in corner instead of replacing sprite
-      UI.drawPortrait(u.portrait, cx, cy, r-6);
+    drawCharacterSprite(u,cx,cy-1,r);
+    if (flash) SPRITES.halo(ctx,cx,cy,18,`rgba(255,242,220,${flash})`);
+    const dir = u.facing === 'L' ? -1 : 1;
+    const fx = homeX+dir*19, fy = homeY+7;
+    if (active || !u.isPlayer) {
+      SPRITES.polygon(ctx,[[fx,fy-4],[fx+dir*6,fy],[fx,fy+4]],
+        active ? '#ffe295' : '#ffac93','#221423');
+    }
+    drawIntentBadge(u,homeX+15,homeY-22);
+    if (u.wounded) {
+      ctx.fillStyle = '#8d3651'; ctx.fillRect(homeX-24,homeY-19,9,10);
+      ctx.fillStyle = '#ffe4e9'; ctx.font = 'bold 9px Arial';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('+', homeX-19.5,homeY-14);
     }
 
     // Status icons (small dots above unit)
@@ -2837,8 +2507,12 @@ const BATTLE = (() => {
     ctx.fillStyle = hpPct>0.5 ? '#22cc44' : hpPct>0.25 ? '#eecc00' : '#cc2222';
     ctx.fillRect(bx, by, Math.floor(bw*Math.max(0,hpPct)), bh);
     ctx.strokeStyle='#333'; ctx.lineWidth=1; ctx.strokeRect(bx,by,bw,bh);
+    if (u.isPlayer) {
+      ctx.fillStyle = '#111427'; ctx.fillRect(bx,by+bh,bw,3);
+      ctx.fillStyle = '#9abaff'; ctx.fillRect(bx,by+bh,bw*u.mp/(u.maxMp || 1),2);
+    }
     // HP number
-    ctx.fillStyle='#ffffff'; ctx.font='8px Arial'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillStyle='#ffffff'; ctx.font='bold 12px Arial'; ctx.textAlign='center'; ctx.textBaseline='middle';
     ctx.fillText(`${u.hp}`, bx+bw/2, by+bh/2);
 
     // Guard pips (Stagger) — just above the HP bar, enemies only
@@ -2865,16 +2539,6 @@ const BATTLE = (() => {
     ctx.textAlign='left'; ctx.textBaseline='top';
   }
 
-  function lightenColor(hex, amt) {
-    try {
-      const r=Math.min(255,parseInt(hex.slice(1,3),16)+amt);
-      const g=Math.min(255,parseInt(hex.slice(3,5),16)+amt);
-      const b=Math.min(255,parseInt(hex.slice(5,7),16)+amt);
-      return `rgb(${r},${g},${b})`;
-    } catch(e) { return hex; }
-  }
-
-  // Map a skill's element to an impact particle type (all exist in UI).
   function elementParticle(element, dmgType) {
     switch (element) {
       case 'fire':      return 'fire';
@@ -2891,7 +2555,6 @@ const BATTLE = (() => {
   const EMPHATIC = { 'CRIT!':1, 'WEAK!':1, 'BREAK!':1, 'BACK!':1, 'FLANK!':1, 'RESIST':1, 'LATENT READY!':1 };
 
   function drawFloatingTexts() {
-    const now = Date.now();
     for (const ft of floatingTexts) {
       const alpha = ft.life / ft.maxLife;
       const emph  = EMPHATIC[ft.text];
@@ -2914,7 +2577,10 @@ const BATTLE = (() => {
         ctx.fillText(ft.text, 0, 0);
         ctx.restore();
       }
-      ctx.shadowColor = '#000'; ctx.shadowBlur = 4;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = emph ? '#39182f' : '#100f20';
+      ctx.lineWidth = emph ? 5 : 3;
+      ctx.strokeText(ft.text, 0, 0);
       ctx.fillStyle = ft.color;
       ctx.fillText(ft.text, 0, 0);
       ctx.restore();
@@ -3028,15 +2694,16 @@ const BATTLE = (() => {
     const px = PANEL_X, pw = PANEL_W;
     // Background with subtle gradient
     const grad = ctx.createLinearGradient(px, 0, px+pw, 620);
-    grad.addColorStop(0, 'rgba(8,6,18,0.98)');
-    grad.addColorStop(1, 'rgba(12,10,24,0.98)');
+    grad.addColorStop(0, '#2d2036');
+    grad.addColorStop(0.58, '#181627');
+    grad.addColorStop(1, '#100f1e');
     ctx.fillStyle = grad;
     ctx.fillRect(px, 0, pw+2, 620);
     // Outer border
-    ctx.strokeStyle = '#4a3a2a'; ctx.lineWidth=2;
+    ctx.strokeStyle = '#b58a60'; ctx.lineWidth=2;
     ctx.strokeRect(px, 0, pw+1, 620);
     // Inner decorative border
-    ctx.strokeStyle = '#2a2030'; ctx.lineWidth=1;
+    ctx.strokeStyle = '#6e4e4b'; ctx.lineWidth=1;
     ctx.strokeRect(px+4, 4, pw-7, 612);
     // Top accent bar
     ctx.fillStyle = 'rgba(140,120,100,0.3)';
@@ -3055,12 +2722,17 @@ const BATTLE = (() => {
       ctx.strokeStyle = '#ffffff'; ctx.lineWidth=1.5; ctx.stroke();
     }
     y += 56;
-    ctx.fillStyle = cu.color; ctx.font = 'bold 12px Georgia';
+    ctx.fillStyle = cu.color; ctx.font = 'bold 18px Georgia';
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    ctx.fillText(cu.name, px+pw/2, y);
+    ctx.fillText(cu.name, px+pw/2, y,pw-12);
     y += 14;
-    ctx.fillStyle = '#888'; ctx.font = '10px Georgia';
-    ctx.fillText(cu.isPlayer ? (cu.class||'') : 'Enemy', px+pw/2, y);
+    ctx.fillStyle = '#888'; ctx.font = '13px Georgia';
+    if (cu.wounded) UI.drawWoundBadge(px+pw/2,y+6,80);
+    else {
+      ctx.font = 'bold 15px Georgia';
+      ctx.fillStyle = cu.isPlayer ? '#dac6b8' : '#ffb9ac';
+      ctx.fillText(cu.isPlayer ? (cu.class || '') : (cu.intent?.label || 'Recovering'),px+pw/2,y,pw-25);
+    }
     y += 18;
 
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
@@ -3072,19 +2744,21 @@ const BATTLE = (() => {
     y += 20;
 
     // Turn queue - moved higher to prevent overlap
-    ctx.fillStyle='#776655'; ctx.font='10px Georgia';
-    ctx.fillText('NEXT TURNS', px+5, y); y += 14;
+    ctx.fillStyle='#e7c38d'; ctx.font='bold 14px Georgia';
+    ctx.fillText('NEXT TURNS', px+8, y-1); y += 14;
     const qShow = Math.min(turnQueue.length, 6);
     for (let i=0;i<qShow;i++) {
       const qu = turnQueue[i];
-      const qx = px+5+i*(pw-10)/qShow, qy = y;
-      const qr = (pw-10)/(qShow*2.4);
-      ctx.beginPath(); ctx.arc(qx+qr, qy+qr, qr, 0, Math.PI*2);
-      ctx.fillStyle = qu.color; ctx.fill();
-      ctx.strokeStyle = qu.isPlayer ? '#88aaff' : '#ff8866'; ctx.lineWidth=1; ctx.stroke();
-      ctx.fillStyle='#fff'; ctx.font=`${Math.floor(qr*0.9)}px Arial`;
-      ctx.textAlign='center'; ctx.textBaseline='middle';
-      ctx.fillText(qu.name[0], qx+qr, qy+qr);
+      const qx = px+22+i*(pw-14)/qShow;
+      const qr = 10;
+      if (qu.portrait && qu.portrait !== 'none') UI.drawPortrait(qu.portrait,qx,y+10,qr);
+      else {
+        ctx.fillStyle = '#3b2038'; ctx.strokeStyle = '#be746f';
+        roundRect2(qx-qr,y,qr*2,20,3); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#ffd4b7'; ctx.font='bold 13px Arial';
+        ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText(qu.name[0],qx,y+10);
+      }
     }
     ctx.textAlign='left'; ctx.textBaseline='top';
     y += 22;
@@ -3095,7 +2769,7 @@ const BATTLE = (() => {
     y += 6;
 
     if (!cu.isPlayer) {
-      ctx.fillStyle='#666'; ctx.font='11px Georgia';
+      ctx.fillStyle='#666'; ctx.font='15px Georgia';
       ctx.fillText('Enemy acting...', px+5, y);
       return;
     }
@@ -3110,7 +2784,7 @@ const BATTLE = (() => {
       ctx.strokeStyle = pendingMove ? '#44aa44' : '#446688'; ctx.lineWidth=1;
       roundRect2(px+4, y, bw, 28, 3); ctx.stroke();
       ctx.fillStyle = pendingMove ? '#88ff88' : '#aaddff';
-      ctx.font = 'bold 11px Georgia'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.font = 'bold 18px Georgia'; ctx.textAlign='center'; ctx.textBaseline='middle';
       ctx.fillText(pendingMove ? '✓ MOVED' : 'MOVE', px+4+bw/2, y+14);
       ctx.textAlign='left'; ctx.textBaseline='top';
       y += 32;
@@ -3163,7 +2837,7 @@ const BATTLE = (() => {
         ctx.lineWidth = isSel ? 2 : 1;
         roundRect2(px+4, sy, bw, 40, 4); ctx.stroke();
         ctx.fillStyle = hasMP ? '#e8e4e0' : '#666';
-        ctx.font = INPUT.isTouch() ? 'bold 17px Georgia' : 'bold 12px Georgia'; ctx.textAlign='left'; ctx.textBaseline='top';
+        ctx.font = INPUT.isTouch() ? 'bold 17px Georgia' : 'bold 18px Georgia'; ctx.textAlign='left'; ctx.textBaseline='top';
         ctx.fillText(sk.name, px+10, sy+3);
         const mpText = `${sk.mp} MP`;
         ctx.font = '9px Arial';
@@ -3184,7 +2858,7 @@ const BATTLE = (() => {
       const waitY = y + 4;
       ctx.fillStyle='#28200c'; roundRect2(px+4, waitY, bw, 28, 3); ctx.fill();
       ctx.strokeStyle='#554422'; ctx.lineWidth=1; roundRect2(px+4, waitY, bw, 28, 3); ctx.stroke();
-      ctx.fillStyle='#ccaa66'; ctx.font='bold 11px Georgia'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillStyle='#ccaa66'; ctx.font='bold 18px Georgia'; ctx.textAlign='center'; ctx.textBaseline='middle';
       ctx.fillText('WAIT', px+4+bw/2, waitY+14);
       ctx.textAlign='left'; ctx.textBaseline='top';
 
@@ -3198,13 +2872,13 @@ const BATTLE = (() => {
         if (selectedSkillKey) {
           const sk = DATA.SKILLS[selectedSkillKey];
           if (sk) {
-            ctx.fillStyle='#88aacc'; ctx.font='10px Georgia';
+            ctx.fillStyle='#88aacc'; ctx.font='13px Georgia';
             ctx.fillText(`→ ${sk.name}: ${sk.desc||''}`, px+4, cancelY+34);
           }
         }
       }
     } else if (phase === 'playerItems' || phase === 'itemTarget') {
-      ctx.fillStyle='#776655'; ctx.font='10px Georgia';
+      ctx.fillStyle='#776655'; ctx.font='13px Georgia';
       ctx.fillText('ITEMS', px+5, y);
       y += 16;
       const itemKeys = Object.keys(battleInventory);
@@ -3233,7 +2907,7 @@ const BATTLE = (() => {
       if (phase === 'itemTarget' && selectedItemKey) {
         const item = DATA.CONSUMABLES[selectedItemKey];
         if (item) {
-          ctx.fillStyle='#88ffaa'; ctx.font='10px Georgia';
+          ctx.fillStyle='#88ffaa'; ctx.font='13px Georgia';
           const tgtWord = item.offensive ? 'enemy' : 'ally';
           const action = INPUT.isTouch() ? `Tap ${tgtWord} twice` : `Click ${tgtWord} to use`;
           ctx.fillText(`→ ${item.name}: ${action}`, px+4, cancelY+32, pw-8);
@@ -3407,7 +3081,7 @@ const BATTLE = (() => {
     if (battleLog.length === 0) return;
 
     const logX = 10;
-    const logY = 420;
+    const logY = 432;
     const logW = 380;  // Widened from 200
     const logH = 140;
     const lineH = 14;
@@ -3453,18 +3127,6 @@ const BATTLE = (() => {
     ctx.textAlign = 'left';
   }
 
-  function drawPanelBar(x,y,w,h,val,max,fill,bg,label) {
-    ctx.fillStyle=bg; ctx.fillRect(x,y,w,h);
-    const pct=max>0?val/max:0;
-    ctx.fillStyle=fill; ctx.fillRect(x,y,Math.floor(w*Math.max(0,pct)),h);
-    ctx.strokeStyle='#333'; ctx.lineWidth=1; ctx.strokeRect(x,y,w,h);
-    ctx.fillStyle='#fff'; ctx.font='8px Arial';
-    ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillText(label, x+w/2, y+h/2);
-    ctx.textAlign='left'; ctx.textBaseline='top';
-  }
-
-  // Improved panel bar with rounded corners and glow
   function drawPanelBarV2(x,y,w,h,val,max,fill,bg,label,glowColor) {
     const r = h/2; // corner radius
     // Background
@@ -3490,7 +3152,7 @@ const BATTLE = (() => {
     // Label with shadow
     ctx.shadowColor='rgba(0,0,0,0.8)'; ctx.shadowBlur=2;
     ctx.shadowOffsetX=1; ctx.shadowOffsetY=1;
-    ctx.fillStyle='#e0e0e0'; ctx.font='bold 9px Arial';
+    ctx.fillStyle='#e0e0e0'; ctx.font='bold 12px Arial';
     ctx.textAlign='center'; ctx.textBaseline='middle';
     ctx.fillText(label, x+w/2, y+h/2);
     ctx.shadowBlur=0; ctx.shadowOffsetX=0; ctx.shadowOffsetY=0;
@@ -3558,7 +3220,8 @@ const BATTLE = (() => {
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     ctx.fillText(u.name, tx+8, ty+6);
     ctx.fillStyle = '#666'; ctx.font = '10px Georgia';
-    ctx.fillText(u.isPlayer ? (u.class||'Player') : 'Enemy', tx+8, ty+20);
+    if (u.wounded) UI.drawWoundBadge(tx+51,ty+26,81);
+    else ctx.fillText(u.isPlayer ? (u.class||'Player') : (u.intent?.label || 'Enemy'), tx+8, ty+20);
 
     // Stats
     ctx.fillStyle = '#aabbcc'; ctx.font = '10px Georgia';
@@ -3606,6 +3269,12 @@ const BATTLE = (() => {
 
   return {
     startBattle,
+    canQuickSave, canQuickLoad, quickSave, quickLoad, predictEnemyIntent,
+    getTacticalState: () => ({
+      phase, units: units.map(u => ({ ...u })), currentUnitIdx,
+      moveCells: moveHighlight, targetCells: targetHighlight,
+      inventory: { ...battleInventory }, battleTurnCount,
+    }),
     update,
     draw,
     getPhase: () => phase,

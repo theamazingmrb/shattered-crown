@@ -20,10 +20,10 @@ const DATA = (() => {
     [0,3,3,1,1,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,1,1,1,1,3,3,3,3,3,0],
     [0,3,1,1,1,1,1,4,1,1,1,1,2,2,2,2,2,2,1,1,1,8,1,1,1,1,1,1,1,1,3,3,3,3,0],
     [0,3,1,1,5,1,1,4,1,1,2,2,2,2,2,2,2,2,2,1,1,4,1,1,1,1,5,1,1,1,1,3,3,3,0],
-    [0,3,1,1,1,1,1,4,1,2,2,2,5,2,2,2,2,2,2,2,1,4,1,1,1,1,1,1,1,1,1,1,3,3,0],
-    [0,3,1,1,1,1,1,4,1,2,2,2,2,2,2,2,2,2,2,1,1,4,1,1,1,7,7,7,1,1,1,1,3,3,0],
-    [0,3,1,1,1,4,4,4,4,4,2,2,2,2,2,2,2,2,1,1,1,4,4,4,4,4,4,4,4,4,1,1,3,3,0],
-    [0,3,1,1,1,1,1,1,1,4,1,1,2,2,2,2,2,1,1,1,1,1,1,1,1,7,7,7,1,1,1,3,3,3,0],
+    [0,9,1,1,1,1,1,4,1,2,2,2,5,2,2,2,2,2,2,2,1,4,1,1,1,1,1,1,1,1,1,1,9,9,0],
+    [0,9,1,1,1,1,1,4,1,2,2,2,2,2,2,2,2,2,2,1,1,4,1,1,1,7,7,7,1,1,1,1,9,9,0],
+    [0,9,1,1,1,4,4,4,4,4,2,2,2,2,2,2,2,2,1,1,1,4,4,4,4,4,4,4,4,4,1,1,9,9,0],
+    [0,9,1,1,1,1,1,1,1,4,1,1,2,2,2,2,2,1,1,1,1,1,1,1,1,7,7,7,1,1,1,3,9,9,0],
     [0,3,1,1,1,1,1,1,1,4,1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,3,3,0],
     [0,3,1,1,1,1,1,1,1,4,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,3,3,3,0],
     [0,3,3,1,1,1,1,1,1,4,4,4,4,4,4,4,4,1,1,1,1,1,5,1,1,1,1,1,1,1,3,3,3,3,0],
@@ -38,6 +38,7 @@ const DATA = (() => {
     [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
     [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
   ];
+
 
   const TILE_COLORS = {
     0:  '#02020a',  // void
@@ -78,6 +79,9 @@ const DATA = (() => {
 
   // ── NPCs ─────────────────────────────────────────────────────
   const NPCS = [
+    { tx:5, ty:8, name:'Ember Sanctuary', color:'#ffe1a1', shrine:true, actMin:1 },
+    { tx:11, ty:8, name:'Thornhaven Sanctuary', color:'#ffe1a1', shrine:true, actMin:2 },
+    { tx:27, ty:7, name:'Selvara Sanctuary', color:'#ffe1a1', shrine:true, actMin:3 },
     // Ember Village area
     { tx:4,  ty:7,  name:'Village Elder (Dying)', color:'#ffddaa', portrait:'elder',
       lines:['The fires... they came with that sigil. A broken crown.',
@@ -702,8 +706,8 @@ const DATA = (() => {
         {col:7,row:1,type:'water'},{col:8,row:4,type:'water'},
       ],
       preBattleDialogue:[
-        { name:'Bandit Captain', color:'#cc4422', portrait:'none',
-          text:"Kill 'em all! Leave nothing standing! The Broker said take what you can find!" },
+        { name:'Bandit Captain', color:'#cc4422', portrait:'captain',
+          text:"The Broker wants the shard. Tear the village down if you have to." },
         { name:'Kael', color:'#4488ff', portrait:'kael',
           text:"This village is under my protection. And you will answer for what you've done here." },
       ],
@@ -1061,9 +1065,11 @@ const DATA = (() => {
     // ── ACT 1 ────────────────────────────────────────────────────
     act1Pre: [
       { name:'Elder Brennan', color:'#ffddaa', portrait:'elder',
-        text:"Kael! The bandits — they're everywhere. They wore a sigil — a broken crown. They came looking for something." },
+        text:"Kael, get the children inside. The raiders wear a broken crown. They're looking for something I hid." },
       { name:'Kael', color:'#4488ff', portrait:'kael',
-        text:"Get inside. I'll deal with them." },
+        text:"Bar the door behind me." },
+      { name:'Bandit Captain', color:'#e77865', portrait:'captain',
+        text:"Find the shard. The Broker pays for ashes, too." },
     ],
     act1Post: [
       { name:'Elder Brennan', color:'#ffddaa', portrait:'elder',
@@ -1071,11 +1077,11 @@ const DATA = (() => {
       { name:'Kael', color:'#4488ff', portrait:'kael',
         text:"You're going to be fine. We stopped them." },
       { name:'Elder Brennan', color:'#ffddaa', portrait:'elder',
-        text:"Your father... he didn't die in any war. He left this with me. He said when the fires came... to give it to you." },
+        text:"Your father didn't die in any war. He left me this. ‘When the fires come,’ he said, ‘give it to Kael.’" },
       { name:'Kael', color:'#4488ff', portrait:'kael',
         text:"...What is this? It feels warm. What am I holding?" },
       { name:'Elder Brennan', color:'#ffddaa', portrait:'elder',
-        text:"Your father called it a piece of the Starlight Crown. He said... only his blood could feel it. He said... you'd know what to do. Find out the truth, Kael. He didn't die a simple farmer. He was—" },
+        text:"A shard of the Starlight Crown. Only his blood can feel it. Your father was never just a farmer. He was—" },
       { name:'Kael', color:'#4488ff', portrait:'kael',
         text:"Don't speak. Rest." },
       { name:'Lyra', color:'#bb55ff', portrait:'lyra',
@@ -1093,7 +1099,7 @@ const DATA = (() => {
     // ── ACT 2 ────────────────────────────────────────────────────
     act2Pre: [
       { name:'Lyra', color:'#bb55ff', portrait:'lyra',
-        text:"This forest feels wrong. The flowers are growing in spirals. Animals moving in unison. Something is warping this place." },
+        text:"Look at the flowers. Every stem coils the same way. Even the birds turn together." },
       { name:'Kael', color:'#4488ff', portrait:'kael',
         text:"The shard is pulling toward something. There — that clearing." },
     ],
@@ -1103,7 +1109,7 @@ const DATA = (() => {
       { name:'Lyra', color:'#bb55ff', portrait:'lyra',
         text:"Who are you, and why are the woods full of things you've apparently 'accidentally' created'?" },
       { name:'Theron', color:'#ff4444', portrait:'theron',
-        text:"Theron. Former court mage. I was studying shard energy — trying to replicate it. Instead I corrupted part of this forest. I've been trying to fix it for three years." },
+        text:"Theron. I served at court. I tried to copy the shard's power, and Mirewood paid for it. Three years, and I still can't undo it." },
       { name:'Kael', color:'#4488ff', portrait:'kael',
         text:"The shard — it just showed me something. A vision. My father, years ago. He was speaking to someone in robes." },
       { name:'Theron', color:'#ff4444', portrait:'theron',
@@ -1111,7 +1117,7 @@ const DATA = (() => {
       { name:'Kael', color:'#4488ff', portrait:'kael',
         text:"The robed man — I recognized his face. It was Malachar. The exile. My father knew Malachar." },
       { name:'Theron', color:'#ff4444', portrait:'theron',
-        text:"...Then your bloodline is connected to the Crown in ways you haven't been told. There's a shrine east of here where I've been cataloguing echo-impressions. We should go. I'm coming with you." },
+        text:"Then your father knew more than he told you. I've been tracing echoes at a shrine east of here. I'll show you." },
       { name:'Lyra', color:'#bb55ff', portrait:'lyra',
         text:"Great. A liability." },
       { name:'Theron', color:'#ff4444', portrait:'theron',
@@ -1119,7 +1125,7 @@ const DATA = (() => {
       { name:'Lyra', color:'#bb55ff', portrait:'lyra',
         text:"...Welcome aboard." },
       { name:'Theron', color:'#ff4444', portrait:'theron',
-        text:"Before you go to Thornhaven, take the eastern path to the shrine. Your shard has been pulling us toward it." },
+        text:"Take the eastern path before Thornhaven. Feel that tug? The shard knows the way." },
     ],
 
     // Shrine vision
@@ -1858,6 +1864,7 @@ const DATA = (() => {
       def: tmpl.def || tmpl.baseDef,
       mag: tmpl.mag || tmpl.baseMag,
       spd: tmpl.spd || tmpl.baseSPD,
+      baseLuck: tmpl.luck || 5,
       luck: tmpl.luck || 5,
       move: tmpl.move || 3,
       hp: tmpl.maxHp || tmpl.baseMaxHp,
@@ -1867,6 +1874,7 @@ const DATA = (() => {
       skills: tmpl.skills ? tmpl.skills.slice() : [],
       ct: 0,
       dead: false,
+      wounded: false,
       buffs: [],
       statusEffects: [],
       shieldActive: false,
@@ -1892,6 +1900,7 @@ const DATA = (() => {
     char.def    = char.baseDef;
     char.mag    = char.baseMag;
     char.spd    = char.baseSPD;
+    char.luck = char.baseLuck ?? CHAR_TEMPLATES[char.name.toLowerCase()]?.luck ?? 5;
     // Apply each slot
     for (const slot of ['weapon','armor','accessory']) {
       const key = equipSlots ? equipSlots[slot] : null;
@@ -1906,6 +1915,7 @@ const DATA = (() => {
       if (eq.maxMp) char.maxMp += eq.maxMp;
       if (eq.luck)  char.luck  += eq.luck;
     }
+    if (char.wounded) char.maxHp = Math.max(1, Math.floor(char.maxHp * 0.85));
     // Clamp HP/MP
     char.hp = Math.min(char.hp, char.maxHp);
     char.mp = Math.min(char.mp, char.maxMp);
@@ -2001,6 +2011,35 @@ const DATA = (() => {
     return entries.filter(entry => entry.act <= actProgress).sort((a, b) => a.act - b.act);
   }
 
+  function enemyThreatCells(skill, origin, target, cols, rows) {
+    if (skill.type === 'buff') return [];
+    if (skill.target === 'allPlayers' || skill.target === 'aoe2') {
+      const cells = [];
+      const radius = skill.target === 'aoe2' ? 2 : Infinity;
+      for (let row = Math.max(0, origin.row - radius); row <= Math.min(rows - 1, origin.row + radius); row++) {
+        for (let col = Math.max(0, origin.col - radius); col <= Math.min(cols - 1, origin.col + radius); col++) {
+          cells.push({ col, row });
+        }
+      }
+      return cells;
+    }
+    const distance = Math.abs(origin.col - target.col) + Math.abs(origin.row - target.row);
+    return distance <= (skill.range || 1) ? [{ col: target.col, row: target.row }] : [];
+  }
+
+  function normalizeSettings(raw) {
+    const volume = (value, fallback) => Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
+    return {
+      battleSpeed: raw?.battleSpeed === 2 ? 2 : 1,
+      textSize: raw?.textSize === 'large' ? 'large' : 'normal',
+      leftHanded: raw?.leftHanded === true,
+      masterVolume: volume(raw?.masterVolume, 0.8),
+      bgmVolume: volume(raw?.bgmVolume, 1),
+      sfxVolume: volume(raw?.sfxVolume, 0.6),
+      muted: raw?.muted === true,
+    };
+  }
+
   function normalizeSave(raw) {
     const record = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
     const number = (value, fallback, min = 0) => Number.isFinite(value) && value >= min ? value : fallback;
@@ -2038,6 +2077,7 @@ const DATA = (() => {
         equipment: char.equipment,
         skills: skills.length ? skills : char.skills,
         dead: entry.dead === true,
+        wounded: entry.wounded === true,
       });
     }
     const offering = record(src.storyFlags).shrineOffering;
@@ -2066,7 +2106,7 @@ const DATA = (() => {
       collectedChests: Object.fromEntries(CHESTS.filter(chest => record(src.collectedChests)[chest.id] === true)
         .map(chest => [chest.id, true])),
       storyFlags: ['candle', 'stone'].includes(offering) ? { shrineOffering: offering } : {},
-      settings: { battleSpeed: number(record(src.settings).battleSpeed, 1, 0.1) },
+      settings: normalizeSettings(src.settings),
       party,
     };
   }
@@ -2078,6 +2118,6 @@ const DATA = (() => {
     CONSUMABLES, rollDrops,
     expForLevel, makeChar, applyEquipment, getBanter,
     counterMult, weaknessTokens, WEAPON_BEATS, ELEMENTS,
-    backAttackMult, isFlanked, adjacentAllies, normalizeSave, unlockedLore,
+    backAttackMult, isFlanked, adjacentAllies, enemyThreatCells, normalizeSave, normalizeSettings, unlockedLore,
   };
 })();
